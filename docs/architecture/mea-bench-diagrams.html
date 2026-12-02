@@ -62,6 +62,13 @@ svg text{font-family:var(--f-body);fill:var(--ink)}
 .badge{fill:var(--safe)} .badget{fill:var(--paper);font-size:11px;font-weight:700;letter-spacing:.08em}
 .badge.soon{fill:var(--soon)}
 .note{font-size:14.5px;fill:var(--muted)}
+.lane{stroke-width:1.5;fill:none}
+.lane.act{stroke:var(--act);fill:var(--act-tint);fill-opacity:.35}
+.lane.net{stroke:var(--net);fill:var(--net-tint);fill-opacity:.35}
+.bx.act,.bx.net{fill:var(--paper)}
+.tag.act{fill:var(--act)} .tag.net{fill:var(--net)}
+.tagt{fill:var(--paper);font-size:11.5px;font-weight:700}
+.t.big{font-size:23px} .t.s{font-size:16.5px} .d.sm{font-size:13.5px}
 </style>
 
 <div class="wrap">
@@ -79,95 +86,129 @@ svg text{font-family:var(--f-body);fill:var(--ink)}
 <!-- ============ 1. FLOW ============ -->
 <section id="flow">
   <div class="cap"><span class="n">Figure 1</span><h2>What happens to one recording</h2>
-  <p>Nobody has to press anything. Once a date folder lands on the NAS, the bench analyses it and the results show up on the Dashboard.</p></div>
-  <div class="fig"><svg id="svg-flow" viewBox="0 0 1240 500" role="img" aria-label="Flow: record, saved to NAS, bench notices, waits its turn, network analysis and activity scan, results folder, then MaxWell page, AI report and OneDrive copy">
+  <p>Nobody has to press anything. Once a date folder lands on the NAS, the bench runs both analyses on it and the results show up on the Dashboard. </p></div>
+  <div class="fig"><svg id="svg-flow" viewBox="0 0 1600 840" role="img" aria-label="Detailed flow: record, saved to NAS, bench notices, waits its turn; activity scan steps A1 to A6 and Network analysis steps N1 to N7 run side by side; bench checks every well; outputs are the MaxWell page, AI report, dashboard and history, and the OneDrive copy">
     <defs>
       <marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head" d="M0 0L10 5L0 10z"/></marker>
       <marker id="hn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head net" d="M0 0L10 5L0 10z"/></marker>
       <marker id="ha" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head act" d="M0 0L10 5L0 10z"/></marker>
       <marker id="hs" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head soon" d="M0 0L10 5L0 10z"/></marker>
     </defs>
-
-    <!-- 1 -->
-    <rect class="bx" x="20" y="148" width="175" height="118" rx="10"/>
-    <circle class="num" cx="20" cy="148" r="13"/><text class="numt" x="20" y="152.5" text-anchor="middle">1</text>
-    <text class="t" x="36" y="182">Record</text>
-    <text class="d" x="36" y="208">on the MaxWell rig:</text>
-    <text class="d" x="36" y="228">Network recording</text>
-    <text class="d" x="36" y="248">+ activity scan</text>
-    <!-- 2 -->
-    <rect class="bx safe" x="217" y="148" width="175" height="118" rx="10"/>
-    <circle class="num" cx="217" cy="148" r="13"/><text class="numt" x="217" y="152.5" text-anchor="middle">2</text>
-    <text class="t" x="233" y="182">Saved to the NAS</text>
-    <text class="d" x="233" y="208">one folder per</text>
-    <text class="d" x="233" y="228">project and date</text>
-    <text class="d" x="233" y="248">never changed</text>
-    <!-- 3 -->
-    <rect class="bx" x="414" y="148" width="175" height="118" rx="10"/>
-    <circle class="num" cx="414" cy="148" r="13"/><text class="numt" x="414" y="152.5" text-anchor="middle">3</text>
-    <text class="t" x="430" y="182">Bench notices</text>
-    <text class="d" x="430" y="208">checks every 30 s,</text>
-    <text class="d" x="430" y="228">starts once the copy</text>
-    <text class="d" x="430" y="248">has been still 10 min</text>
-    <!-- 4 -->
-    <rect class="bx" x="611" y="148" width="175" height="118" rx="10"/>
-    <circle class="num" cx="611" cy="148" r="13"/><text class="numt" x="611" y="152.5" text-anchor="middle">4</text>
-    <text class="t" x="627" y="182">Waits its turn</text>
-    <text class="d" x="627" y="208">first come,</text>
-    <text class="d" x="627" y="228">first served;</text>
-    <text class="d" x="627" y="248">2 at once per type</text>
-
-    <!-- 5 -->
-    <text class="lbl" x="816" y="58">5 · side by side</text>
-    <rect class="bx net" x="816" y="70" width="185" height="118" rx="10"/>
-    <text class="t" x="832" y="104">Network analysis</text>
-    <text class="d" x="832" y="130">MEA-Analysis pipeline</text>
-    <text class="d" x="832" y="150">spikes + bursts per well</text>
-    <text class="d" x="832" y="170">minutes per well</text>
-    <rect class="bx act" x="816" y="226" width="185" height="118" rx="10"/>
-    <text class="t" x="832" y="260">Activity scan</text>
-    <text class="d" x="832" y="286">maps of the whole chip</text>
-    <text class="d" x="832" y="306">quality check per well</text>
-    <text class="d" x="832" y="326">seconds per chip</text>
-
-    <!-- 6 -->
-    <rect class="bx safe" x="1035" y="148" width="185" height="118" rx="10"/>
-    <circle class="num" cx="1035" cy="148" r="13"/><text class="numt" x="1035" y="152.5" text-anchor="middle">6</text>
-    <text class="t" x="1051" y="182">Results folder</text>
-    <text class="d" x="1051" y="208">checked well by well</text>
-    <text class="d" x="1051" y="228">failures are shown</text>
-    <text class="d" x="1051" y="248">and can be re-run</text>
-
-    <!-- arrows main row -->
-    <path class="ar" d="M195 207H215" marker-end="url(#h)"/>
-    <path class="ar" d="M392 207H412" marker-end="url(#h)"/>
-    <path class="ar" d="M589 207H609" marker-end="url(#h)"/>
-    <path class="ar net" d="M786 207H800V129H814" marker-end="url(#hn)"/>
-    <path class="ar act" d="M786 207H800V285H814" marker-end="url(#ha)"/>
-    <path class="ar net" d="M1001 129H1017V200" />
-    <path class="ar act" d="M1001 285H1017V214" />
-    <path class="ar" d="M1017 207H1033" marker-end="url(#h)"/>
-
-    <!-- 7 outputs -->
-    <text class="lbl" x="20" y="388">7 · what you get</text>
-    <path class="ar" d="M1127 266V370"/>
-    <path class="ar" d="M660 370H1127"/>
-    <path class="ar" d="M660 370V398" marker-end="url(#h)"/>
-    <path class="ar" d="M890 370V398" marker-end="url(#h)"/>
-    <path class="ar soon" d="M1120 370V398" marker-end="url(#hs)"/>
-    <rect class="bx" x="560" y="400" width="200" height="76" rx="10"/>
-    <text class="t" x="576" y="430">MaxWell page</text>
-    <text class="d" x="576" y="454">per run, in the browser</text>
-    <rect class="bx" x="790" y="400" width="200" height="76" rx="10"/>
-    <text class="t" x="806" y="430">AI report</text>
-    <text class="d" x="806" y="454">per date, two tabs</text>
-    <rect class="bx soon" x="1020" y="400" width="200" height="76" rx="10"/>
-    <text class="t" x="1036" y="430">OneDrive copy</text>
-    <text class="d" x="1036" y="454">activity scans · IT ok</text>
-
-    <text class="note" x="20" y="420">Everything is shown live on the Dashboard:</text>
-    <text class="note" x="20" y="442">progress, time left, and anything that</text>
-    <text class="note" x="20" y="464">needs attention.</text>
+    <text class="lbl" x="40" y="70">Coming in</text>
+    <text class="lbl" x="380" y="70">The two analyses</text>
+    <text class="lbl" x="1260" y="70">Going out</text>
+    <rect class="bx " x="40" y="100" width="260" height="130" rx="10"/>
+    <circle class="num" cx="40" cy="100" r="13"/><text class="numt" x="40" y="104.5" text-anchor="middle">1</text>
+    <text class="t" x="60" y="140">Record</text>
+    <text class="d" x="60" y="170">on the MaxWell rig:</text>
+    <text class="d" x="60" y="194">activity scan + Network</text>
+    <path class="ar " d="M170 230V268" marker-end="url(#h)"/>
+    <rect class="bx safe" x="40" y="270" width="260" height="130" rx="10"/>
+    <circle class="num" cx="40" cy="270" r="13"/><text class="numt" x="40" y="274.5" text-anchor="middle">2</text>
+    <text class="t" x="60" y="310">Saved on the NAS</text>
+    <text class="d" x="60" y="340">one folder per date</text>
+    <text class="d" x="60" y="364">never changed</text>
+    <path class="ar " d="M170 400V438" marker-end="url(#h)"/>
+    <rect class="bx " x="40" y="440" width="260" height="130" rx="10"/>
+    <circle class="num" cx="40" cy="440" r="13"/><text class="numt" x="40" y="444.5" text-anchor="middle">3</text>
+    <text class="t" x="60" y="480">Bench spots it</text>
+    <text class="d" x="60" y="510">checks every 30 s, waits</text>
+    <text class="d" x="60" y="534">until the copy is done</text>
+    <path class="ar " d="M170 570V608" marker-end="url(#h)"/>
+    <rect class="bx " x="40" y="610" width="260" height="130" rx="10"/>
+    <circle class="num" cx="40" cy="610" r="13"/><text class="numt" x="40" y="614.5" text-anchor="middle">4</text>
+    <text class="t" x="60" y="650">Joins the line</text>
+    <text class="d" x="60" y="680">first come, first served</text>
+    <text class="d" x="60" y="704">2 at a time per type</text>
+    <rect class="lane act" x="380" y="100" width="800" height="300" rx="14"/>
+    <text class="t big" x="404" y="142">5a  Activity scan</text>
+    <text class="d" x="404" y="170">the bench's own code · CPU only · seconds per chip</text>
+    <rect class="bx act" x="404" y="210" width="136" height="160" rx="10"/>
+    <circle class="tag act" cx="472" cy="244" r="16"/><text class="tagt" x="472" y="249" text-anchor="middle">A1</text>
+    <text class="t s" x="472" y="294" text-anchor="middle">Read</text>
+    <text class="t s" x="472" y="316" text-anchor="middle">spikes</text>
+    <text class="d sm" x="472" y="344" text-anchor="middle">found on the chip</text>
+    <path class="ar act" d="M540 290H556" marker-end="url(#ha)"/>
+    <rect class="bx act" x="558" y="210" width="136" height="160" rx="10"/>
+    <circle class="tag act" cx="626" cy="244" r="16"/><text class="tagt" x="626" y="249" text-anchor="middle">A2</text>
+    <text class="t s" x="626" y="294" text-anchor="middle">Map the</text>
+    <text class="t s" x="626" y="316" text-anchor="middle">whole chip</text>
+    <text class="d sm" x="626" y="344" text-anchor="middle">26,400 electrodes</text>
+    <path class="ar act" d="M694 290H710" marker-end="url(#ha)"/>
+    <rect class="bx act" x="712" y="210" width="136" height="160" rx="10"/>
+    <circle class="tag act" cx="780" cy="244" r="16"/><text class="tagt" x="780" y="249" text-anchor="middle">A3</text>
+    <text class="t s" x="780" y="294" text-anchor="middle">Bursts +</text>
+    <text class="t s" x="780" y="316" text-anchor="middle">synchrony</text>
+    <text class="d sm" x="780" y="344" text-anchor="middle">network activity</text>
+    <path class="ar act" d="M848 290H864" marker-end="url(#ha)"/>
+    <rect class="bx act" x="866" y="210" width="136" height="160" rx="10"/>
+    <circle class="tag act" cx="934" cy="244" r="16"/><text class="tagt" x="934" y="249" text-anchor="middle">A4</text>
+    <text class="t s" x="934" y="294" text-anchor="middle">Quality</text>
+    <text class="t s" x="934" y="316" text-anchor="middle">check</text>
+    <text class="d sm" x="934" y="344" text-anchor="middle">pass · warn · fail</text>
+    <path class="ar act" d="M1002 290H1018" marker-end="url(#ha)"/>
+    <rect class="bx act" x="1020" y="210" width="136" height="160" rx="10"/>
+    <circle class="tag act" cx="1088" cy="244" r="16"/><text class="tagt" x="1088" y="249" text-anchor="middle">A5</text>
+    <text class="t s" x="1088" y="294" text-anchor="middle">Figures</text>
+    <text class="d sm" x="1088" y="322" text-anchor="middle">maps, MaxWell page</text>
+    <rect class="lane net" x="380" y="450" width="800" height="300" rx="14"/>
+    <text class="t big" x="404" y="492">5b  Network analysis</text>
+    <text class="d" x="404" y="520">MEA-Analysis pipeline · on a fast local disk · minutes per well</text>
+    <rect class="bx net" x="404" y="560" width="136" height="160" rx="10"/>
+    <circle class="tag net" cx="472" cy="594" r="16"/><text class="tagt" x="472" y="599" text-anchor="middle">N1</text>
+    <text class="t s" x="472" y="644" text-anchor="middle">Open</text>
+    <text class="t s" x="472" y="666" text-anchor="middle">one well</text>
+    <text class="d sm" x="472" y="694" text-anchor="middle">~1,020 electrodes</text>
+    <path class="ar net" d="M540 640H556" marker-end="url(#hn)"/>
+    <rect class="bx net" x="558" y="560" width="136" height="160" rx="10"/>
+    <circle class="tag net" cx="626" cy="594" r="16"/><text class="tagt" x="626" y="599" text-anchor="middle">N2</text>
+    <text class="t s" x="626" y="644" text-anchor="middle">Clean the</text>
+    <text class="t s" x="626" y="666" text-anchor="middle">signal</text>
+    <text class="d sm" x="626" y="694" text-anchor="middle">300 Hz filter</text>
+    <path class="ar net" d="M694 640H710" marker-end="url(#hn)"/>
+    <rect class="bx net" x="712" y="560" width="136" height="160" rx="10"/>
+    <circle class="tag net" cx="780" cy="594" r="16"/><text class="tagt" x="780" y="599" text-anchor="middle">N3</text>
+    <text class="t s" x="780" y="644" text-anchor="middle">Find</text>
+    <text class="t s" x="780" y="666" text-anchor="middle">spikes</text>
+    <text class="d sm" x="780" y="694" text-anchor="middle">5× the noise</text>
+    <path class="ar net" d="M848 640H864" marker-end="url(#hn)"/>
+    <rect class="bx net" x="866" y="560" width="136" height="160" rx="10"/>
+    <circle class="tag net" cx="934" cy="594" r="16"/><text class="tagt" x="934" y="599" text-anchor="middle">N4</text>
+    <text class="t s" x="934" y="644" text-anchor="middle">Find</text>
+    <text class="t s" x="934" y="666" text-anchor="middle">bursts</text>
+    <text class="d sm" x="934" y="694" text-anchor="middle">network bursts</text>
+    <path class="ar net" d="M1002 640H1018" marker-end="url(#hn)"/>
+    <rect class="bx net" x="1020" y="560" width="136" height="160" rx="10"/>
+    <circle class="tag net" cx="1088" cy="594" r="16"/><text class="tagt" x="1088" y="599" text-anchor="middle">N5</text>
+    <text class="t s" x="1088" y="644" text-anchor="middle">Save</text>
+    <text class="t s" x="1088" y="666" text-anchor="middle">the well</text>
+    <text class="d sm" x="1088" y="694" text-anchor="middle">results + plots</text>
+    <path class="ar " d="M300 575H340V250"/>
+    <path class="ar " d="M340 250H378" marker-end="url(#h)"/>
+    <path class="ar " d="M340 600H378" marker-end="url(#h)"/>
+    <path class="ar" d="M340 575V600"/>
+    <path class="ar " d="M1180 250H1220V180H1258" marker-end="url(#h)"/>
+    <path class="ar " d="M1180 600H1220V250"/>
+    <rect class="bx safe" x="1260" y="100" width="300" height="150" rx="10"/>
+    <circle class="num" cx="1260" cy="100" r="13"/><text class="numt" x="1260" y="104.5" text-anchor="middle">6</text>
+    <text class="t" x="1280" y="140">Results folder</text>
+    <text class="d" x="1280" y="170">every well checked:</text>
+    <text class="d" x="1280" y="194">Done · Partial · Failed</text>
+    <text class="d" x="1280" y="218">failed wells can be re-run</text>
+    <path class="ar " d="M1410 250V288" marker-end="url(#h)"/>
+    <rect class="bx " x="1260" y="290" width="300" height="100" rx="10"/>
+    <text class="t" x="1280" y="330">MaxWell page</text>
+    <text class="d" x="1280" y="360">per chip, in the browser</text>
+    <rect class="bx " x="1260" y="408" width="300" height="100" rx="10"/>
+    <text class="t" x="1280" y="448">AI report</text>
+    <text class="d" x="1280" y="478">per date, with trends</text>
+    <rect class="bx " x="1260" y="526" width="300" height="100" rx="10"/>
+    <text class="t" x="1280" y="566">Dashboard</text>
+    <text class="d" x="1280" y="596">live progress + history</text>
+    <rect class="bx soon" x="1260" y="644" width="300" height="100" rx="10"/>
+    <text class="t" x="1280" y="684">OneDrive copy</text>
+    <text class="d" x="1280" y="714">activity scans · needs IT</text>
+    <text class="note" x="40" y="812">Never writes to the NAS   ·   big temporary files are deleted after each job   ·   everything shows live on the Dashboard</text>
   </svg></div>
 </section>
 
