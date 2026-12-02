@@ -86,7 +86,7 @@ svg text{font-family:var(--f-body);fill:var(--ink)}
   </div>
 </header>
 <section id="flow">
-  <div class="fig"><svg id="svg-flow" viewBox="0 50 1600 770" role="img" aria-label="End to end: MaxWell rig to NAS; the MEA Bench watcher spots new dates and puts them in line, priority runs first; activity scan and Network analysis run on labtower1 or the Slurm cluster using SSD scratch; results land in the results folder on BenShalomLabServer; outputs are the MaxWell page, AI report, dashboard and OneDrive copy; lab members and the AI assistant use them">
+  <div class="fig"><svg id="svg-flow" viewBox="0 50 1600 770" role="img" aria-label="End to end: MaxWell rig to NAS; the MEA Bench watcher spots new dates and puts them in line, priority runs first; activity scan and Network analysis run on labtower1 (temporary files on its SSD), or on the Slurm cluster when switched on; results land in the results folder on BenShalomLabServer; outputs are the MaxWell page, AI report, dashboard and OneDrive copy; lab members use them, and each person can run their own AI assistant in a terminal to add a write-up">
     <defs>
       <marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head" d="M0 0L10 5L0 10z"/></marker>
       <marker id="hn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head net" d="M0 0L10 5L0 10z"/></marker>
@@ -136,35 +136,31 @@ svg text{font-family:var(--f-body);fill:var(--ink)}
     <rect class="grp main" x="620" y="110" width="460" height="470" rx="14"/>
     <text class="t" x="638" y="142">Analysis</text>
     <text class="d" x="638" y="164"></text>
-    <rect class="bx act" x="640" y="180" width="200" height="120" rx="10"/>
+    <rect class="bx act" x="640" y="180" width="200" height="100" rx="10"/>
     <circle class="num" cx="640" cy="180" r="13"/><text class="numt" x="640" y="184.5" text-anchor="middle">5</text>
     <text class="t" x="656" y="214">Activity scan</text>
     <text class="d" x="656" y="240">whole-chip map + QC</text>
-    <text class="d" x="656" y="262">CPU · seconds per chip</text>
-    <rect class="bx net" x="860" y="180" width="200" height="120" rx="10"/>
+    <text class="d" x="656" y="262">minutes per chip</text>
+    <rect class="bx net" x="860" y="180" width="200" height="100" rx="10"/>
     <circle class="num" cx="860" cy="180" r="13"/><text class="numt" x="860" y="184.5" text-anchor="middle">5</text>
     <text class="t" x="876" y="214">Network analysis</text>
     <text class="d" x="876" y="240">MEA-Analysis pipeline</text>
     <text class="d" x="876" y="262">spikes + network bursts</text>
     <path class="ar a" d="M560 360H596V240H638" marker-end="url(#ha)"/>
     <path class="ar n" d="M596 240V160H960V178" marker-end="url(#hn)"/>
-    <text class="lbl" x="640" y="332">runs on</text>
-    <rect class="bx " x="640" y="342" width="200" height="110" rx="10"/>
-    <text class="t" x="656" y="376">labtower1</text>
-    <text class="d" x="656" y="402">this computer's GPU</text>
-    <text class="d" x="656" y="424">in use now</text>
-    <rect class="bx " x="860" y="342" width="200" height="110" rx="10"/>
-    <text class="t" x="876" y="376">Slurm cluster</text>
-    <text class="d" x="876" y="402">queue “mea”, 3 computers</text>
-    <text class="d" x="876" y="424">switch on in Settings</text>
-    <path class="ar a" d="M740 300V340" marker-end="url(#ha)"/>
-    <path class="ar n" d="M960 300V340" marker-end="url(#hn)"/>
-    <path class="ar n" d="M890 300V320H800V340" marker-end="url(#hn)"/>
-    <rect class="bx " x="640" y="474" width="420" height="86" rx="10"/>
-    <text class="t" x="656" y="508">SSD scratch</text>
-    <text class="d" x="656" y="534">big temporary files (~80 GB per well), deleted after each job</text>
-    <path class="ar " d="M740 452V472" marker-end="url(#h)" marker-start="url(#h)"/>
-    <path class="ar " d="M960 452V472" marker-end="url(#h)" marker-start="url(#h)"/>
+    <text class="lbl" x="640" y="304">runs on</text>
+    <rect class="bx " x="640" y="314" width="420" height="96" rx="10"/>
+    <text class="t" x="656" y="348">labtower1</text>
+    <text class="d" x="656" y="374">this computer · runs every job now</text>
+    <text class="d" x="656" y="396">big temporary files on its SSD, deleted after each job</text>
+    <path class="ar a" d="M740 280V312" marker-end="url(#ha)"/>
+    <path class="ar n" d="M960 280V312" marker-end="url(#hn)"/>
+    <path class="ar " d="M850 410V446" marker-end="url(#h)"/>
+    <text class="al" x="862" y="433">Network jobs, when switched on</text>
+    <rect class="bx " x="640" y="448" width="420" height="96" rx="10"/>
+    <text class="t" x="656" y="482">Slurm cluster, if needed</text>
+    <text class="d" x="656" y="508">queue “mea”, 3 computers</text>
+    <text class="d" x="656" y="530">switch on in Settings</text>
     <path class="ar " d="M140 418V612H850V582" marker-end="url(#h)"/>
     <text class="al" x="560" y="604">raw recordings are read, never changed</text>
     <path class="ar " d="M1080 300H1118" marker-end="url(#h)"/>
@@ -188,7 +184,7 @@ svg text{font-family:var(--f-body);fill:var(--ink)}
     <path class="ar " d="M1340 335H1358" marker-end="url(#h)"/>
     <rect class="bx " x="1360" y="290" width="200" height="90" rx="10"/>
     <text class="t" x="1376" y="324">AI report</text>
-    <text class="d" x="1376" y="350">per date, with trends</text>
+    <text class="d" x="1376" y="350">basic report + AI write-up</text>
     <path class="ar " d="M1340 445H1358" marker-end="url(#h)"/>
     <rect class="bx " x="1360" y="400" width="200" height="90" rx="10"/>
     <text class="t" x="1376" y="434">Dashboard</text>
@@ -203,11 +199,12 @@ svg text{font-family:var(--f-body);fill:var(--ink)}
     <path class="ar " d="M530 648V552" marker-end="url(#h)" marker-start="url(#h)"/>
     <rect class="bx " x="1120" y="650" width="200" height="90" rx="10"/>
     <text class="t" x="1136" y="684">AI assistant</text>
-    <text class="d" x="1136" y="710">writes the AI report</text>
+    <text class="d" x="1136" y="710">you run it in a terminal</text>
+    <text class="d" x="1136" y="732">Claude, Codex, ChatGPT…</text>
     <path class="ar " d="M1220 452V646" marker-end="url(#h)"/>
     <text class="al" x="1230" y="560">reads</text>
     <path class="ar " d="M1320 695H1584V335H1562" marker-end="url(#h)"/>
-    <text class="al" x="1450" y="687" text-anchor="middle">writes the report</text>
+    <text class="al" x="1450" y="687" text-anchor="middle">adds the write-up</text>
     <text class="note" x="40" y="800">Never writes to the NAS  ·  temporary files deleted after every job  ·  every copy checked before anything is removed  ·  everything shows live on the Dashboard</text>
   </svg></div>
 </section>
