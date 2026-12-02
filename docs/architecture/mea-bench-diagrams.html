@@ -73,6 +73,13 @@ svg text{font-family:var(--f-body);fill:var(--ink)}
 .pill.pri{stroke:var(--ink);stroke-width:1.6}
 .pillt{font-size:12px;font-weight:700;fill:var(--muted);letter-spacing:.04em}
 .t.s2{font-size:15px}
+.fn{font-family:var(--f-mono)!important;font-size:13px;font-weight:500;fill:var(--ink)}
+.fn.big{font-size:17px;font-weight:500}
+.sep{stroke:var(--line);stroke-width:1}
+.hl{stroke:none} .hl.act{fill:var(--act-tint)} .hl.net{fill:var(--net-tint)} .hl{fill:var(--bg)}
+.opt{fill:none;stroke:var(--line);stroke-width:1.3;stroke-dasharray:5 4}
+.tag.ink{fill:var(--ink)} .tab.act{fill:var(--act)} .tab.net{fill:var(--net)}
+.tabt{fill:var(--paper);font-size:14px;font-weight:700}
 </style>
 <div class="wrap">
 <header>
@@ -206,6 +213,454 @@ svg text{font-family:var(--f-body);fill:var(--ink)}
     <path class="ar " d="M1320 695H1584V335H1562" marker-end="url(#h)"/>
     <text class="al" x="1450" y="687" text-anchor="middle">adds the write-up</text>
     <text class="note" x="40" y="800">Never writes to the NAS  ·  temporary files deleted after every job  ·  every copy checked before anything is removed  ·  everything shows live on the Dashboard</text>
+  </svg></div>
+</section>
+<section id="outputs">
+  <div class="cap"><span class="n">Fig 2</span><h2>What the bench writes</h2>
+    <p>Every file the bench puts in the results folder, and what is inside the two pages people open: the MaxWell page for each chip and the basic report for each date.</p></div>
+  <div class="fig"><svg id="svg-outputs" viewBox="0 30 1600 1180" role="img" aria-label="The results folder holds, per project: Network analysis folders per well (network_results.json, unit_stats.csv, spike_times.npy, raster plots, checkpoints, logs); Activity scan folders per chip (maxwell_summary.html, summary.json, per_electrode.csv, plate and well figures); report folders per date (report.html, CSV tables, PROMPT.md, REQUIREMENTS.md, skills.md, MANIFEST.json, extras added by your AI); and shared logs and helpers. The MaxWell page shows Network Analysis, Active Area and Results View. The report has a Network analysis tab and an Activity scan tab.">
+    <defs>
+      <marker id="o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head" d="M0 0L10 5L0 10z"/></marker>
+      <marker id="on" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head net" d="M0 0L10 5L0 10z"/></marker>
+      <marker id="oa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head act" d="M0 0L10 5L0 10z"/></marker>
+      <marker id="os" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head soon" d="M0 0L10 5L0 10z"/></marker>
+    </defs>
+    <rect class="bx safe" x="40" y="56" width="1520" height="74" rx="10"/>
+    <text class="t" x="56" y="88">Results folder</text>
+    <text class="fn" x="200" y="88">/mnt/MaxwellData_Backup/MEA_Analysis/&lt;project&gt;/</text>
+    <text class="d" x="56" y="114">on BenShalomLabServer · one folder per project · the bench writes only here; the NAS is only read</text>
+    <rect class="lane net" x="40" y="170" width="362" height="590" rx="12"/>
+    <text class="t" x="56" y="202">Network analysis</text>
+    <text class="m" x="56" y="225">&lt;date&gt;/&lt;chip&gt;/Network/&lt;run&gt;/wellNNN/</text>
+    <text class="d sm" x="56" y="246">one folder per well · MEA-Analysis, spike detection only</text>
+    <line class="sep" x1="56" y1="260" x2="386" y2="260"/>
+    <text class="fn" x="56" y="284">network_results.json</text>
+    <text class="d sm" x="56" y="303">network bursts, fragments, superbursts, checks</text>
+    <text class="fn" x="56" y="328">unit_stats.csv</text>
+    <text class="d sm" x="56" y="347">each channel's firing rate and burstiness</text>
+    <text class="fn" x="56" y="372">spike_times.npy</text>
+    <text class="d sm" x="56" y="391">every detected spike</text>
+    <text class="fn" x="56" y="416">network_plot_data.npz</text>
+    <text class="d sm" x="56" y="435">the data behind the plots</text>
+    <text class="fn" x="56" y="460">raster_burst_plot  .png .svg</text>
+    <text class="d sm" x="56" y="479">whole recording, plus 30 s and 60 s views</text>
+    <text class="fn" x="56" y="504">processing_info.json</text>
+    <text class="d sm" x="56" y="523">how it was run (no spike sorting)</text>
+    <text class="fn" x="56" y="548">checkpoints/…checkpoint.json</text>
+    <text class="d sm" x="56" y="567">how far the well got → Done · Partial · Failed</text>
+    <text class="fn" x="56" y="592">&lt;run&gt;_&lt;well&gt;_pipeline.log</text>
+    <text class="d sm" x="56" y="611">what the analysis wrote as it ran</text>
+    <text class="fn" x="56" y="636">binary/</text>
+    <text class="d sm" x="56" y="655">big temporary file, emptied after the job</text>
+    <rect class="lane act" x="426" y="170" width="362" height="590" rx="12"/>
+    <text class="t" x="442" y="202">Activity scan</text>
+    <text class="m" x="442" y="225">ActivityScan/&lt;date&gt;/&lt;chip&gt;/&lt;run&gt;/</text>
+    <text class="d sm" x="442" y="246">one folder per chip · the bench's own scan</text>
+    <line class="sep" x1="442" y1="260" x2="772" y2="260"/>
+    <rect class="hl act" x="434" y="266" width="346" height="42" rx="7"/>
+    <rect class="tag act" x="726" y="272" width="46" height="18" rx="9"/>
+    <text class="tagt" x="749" y="285.5" text-anchor="middle">HTML</text>
+    <text class="fn" x="442" y="284">maxwell_summary.html</text>
+    <text class="d sm" x="442" y="303">MaxWell-style page for the chip</text>
+    <text class="fn" x="442" y="328">summary.json</text>
+    <text class="d sm" x="442" y="347">~40 numbers per well: activity, bursts, links, QC</text>
+    <text class="fn" x="442" y="372">per_electrode.csv</text>
+    <text class="d sm" x="442" y="391">firing rate and amplitude of every electrode</text>
+    <text class="fn" x="442" y="416">plate_overview.png</text>
+    <text class="d sm" x="442" y="435">all wells side by side</text>
+    <text class="fn" x="442" y="460">group_comparison.png</text>
+    <text class="d sm" x="442" y="479">groups compared, e.g. by preparation</text>
+    <text class="fn" x="442" y="504">well000_activity.png …</text>
+    <text class="d sm" x="442" y="523">activity map, one per well</text>
+    <text class="fn" x="442" y="548">well000_network.png …</text>
+    <text class="d sm" x="442" y="567">network bursts, one per well</text>
+    <text class="fn" x="442" y="592">well000_functional.png …</text>
+    <text class="d sm" x="442" y="611">functional connectivity, one per well</text>
+    <text class="lbl" x="442" y="640">In ActivityScan/ itself</text>
+    <text class="fn" x="442" y="666">activity_scan_index.json</text>
+    <text class="d sm" x="442" y="685">list of every scan done</text>
+    <text class="fn" x="442" y="710">orchestration_logs/</text>
+    <text class="d sm" x="442" y="729">one log per date</text>
+    <rect class="bx" x="812" y="170" width="362" height="590" rx="12"/>
+    <text class="t" x="828" y="202">Reports</text>
+    <text class="m" x="828" y="225">AI_HANDOFF/&lt;time&gt;_&lt;date&gt;/</text>
+    <text class="d sm" x="828" y="246">one folder per report · made when a date finishes</text>
+    <line class="sep" x1="828" y1="260" x2="1158" y2="260"/>
+    <rect class="hl " x="820" y="266" width="346" height="42" rx="7"/>
+    <rect class="tag ink" x="1112" y="272" width="46" height="18" rx="9"/>
+    <text class="tagt" x="1135" y="285.5" text-anchor="middle">HTML</text>
+    <text class="fn" x="828" y="284">report/report.html</text>
+    <text class="d sm" x="828" y="303">the basic report, two tabs</text>
+    <text class="fn" x="828" y="328">report/tables/*.csv</text>
+    <text class="d sm" x="828" y="347">18 tables: every number in the report</text>
+    <text class="fn" x="828" y="372">PROMPT.md</text>
+    <text class="d sm" x="828" y="391">note for your AI: what to do, exact paths</text>
+    <text class="fn" x="828" y="416">REQUIREMENTS.md</text>
+    <text class="d sm" x="828" y="435">your instructions from the AI report tab</text>
+    <text class="fn" x="828" y="460">skills.md</text>
+    <text class="d sm" x="828" y="479">the rules, and what each measurement means</text>
+    <text class="fn" x="828" y="504">MANIFEST.json</text>
+    <text class="d sm" x="828" y="523">every result file the report used</text>
+    <rect class="opt" x="820" y="530" width="346" height="42" rx="7"/>
+    <text class="fn" x="828" y="548">report/extras/</text>
+    <text class="d sm" x="828" y="567">added by your AI, only when you run it</text>
+    <rect class="bx" x="1198" y="170" width="362" height="590" rx="12"/>
+    <text class="t" x="1214" y="202">Shared files</text>
+    <text class="m" x="1214" y="225">&lt;project&gt;/  and  MEA_Analysis/</text>
+    <text class="d sm" x="1214" y="246">logs and helpers</text>
+    <line class="sep" x1="1214" y1="260" x2="1544" y2="260"/>
+    <text class="lbl" x="1214" y="288">In &lt;project&gt;/</text>
+    <text class="fn" x="1214" y="314">orchestration_logs/</text>
+    <text class="d sm" x="1214" y="333">&lt;date&gt;_network_&lt;time&gt;.log, one per date</text>
+    <text class="fn" x="1214" y="358">&lt;project&gt;_y_max_summary.json</text>
+    <text class="d sm" x="1214" y="377">peak of each activity plot, for one scale</text>
+    <text class="lbl" x="1214" y="406">In MEA_Analysis/ (all projects)</text>
+    <text class="fn" x="1214" y="432">AI_REPORT_INSTRUCTIONS.md</text>
+    <text class="d sm" x="1214" y="451">how to make an AI report</text>
+    <text class="fn" x="1214" y="476">report_tools/</text>
+    <text class="d sm" x="1214" y="495">the report script and skills.md</text>
+    <text class="fn" x="1214" y="520">run_pipeline_driver_&lt;time&gt;.log</text>
+    <text class="d sm" x="1214" y="539">one per Network analysis start</text>
+    <path class="ar " d="M221 130V168" marker-end="url(#o)"/>
+    <path class="ar " d="M607 130V168" marker-end="url(#o)"/>
+    <path class="ar " d="M993 130V168" marker-end="url(#o)"/>
+    <path class="ar " d="M1379 130V168" marker-end="url(#o)"/>
+    <path class="ar act" d="M606 760V848" marker-end="url(#oa)"/>
+    <text class="al" x="618" y="814">opens as</text>
+    <path class="ar " d="M992 760V848" marker-end="url(#o)"/>
+    <text class="al" x="1004" y="814">opens as</text>
+    <rect class="bx act" x="40" y="850" width="740" height="340" rx="12"/>
+    <text class="fn big" x="56" y="884">maxwell_summary.html</text>
+    <text class="d" x="290" y="884">one page per chip, laid out like the MaxWell software</text>
+    <text class="d sm" x="56" y="910">Progress → Details → What it produced → Open  ·  made from the chip's saved spikes and electrode map</text>
+    <rect class="bx" x="56" y="936" width="228" height="196" rx="9"/>
+    <text class="t s" x="70" y="968">1  Network Analysis</text>
+    <text class="d sm" x="70" y="998">per well, from the</text>
+    <text class="d sm" x="70" y="1022">Network recording:</text>
+    <text class="d sm" x="70" y="1046">spike raster over the</text>
+    <text class="d sm" x="70" y="1070">network activity trace</text>
+    <rect class="bx" x="296" y="936" width="228" height="196" rx="9"/>
+    <text class="t s" x="310" y="968">2  Active Area</text>
+    <text class="d sm" x="310" y="998">per well, from the</text>
+    <text class="d sm" x="310" y="1022">activity scan: electrodes</text>
+    <text class="d sm" x="310" y="1046">active by both firing</text>
+    <text class="d sm" x="310" y="1070">rate and amplitude</text>
+    <rect class="bx" x="536" y="936" width="228" height="196" rx="9"/>
+    <text class="t s" x="550" y="968">3  Results View</text>
+    <text class="d sm" x="550" y="998">pick a well: firing rate,</text>
+    <text class="d sm" x="550" y="1022">spike amplitude and</text>
+    <text class="d sm" x="550" y="1046">active electrodes across</text>
+    <text class="d sm" x="550" y="1070">the array, with histograms</text>
+    <text class="d sm" x="56" y="1166">One file with the figures inside · reads only the spikes MaxWell saved, never the raw traces</text>
+    <rect class="bx" x="812" y="850" width="748" height="340" rx="12"/>
+    <text class="fn big" x="828" y="884">report.html</text>
+    <text class="d" x="966" y="884">one basic report per date, in two tabs</text>
+    <text class="d sm" x="828" y="910">AI report tab → Open report  ·  made from network_results.json, unit_stats.csv, summary.json, per_electrode.csv</text>
+    <rect class="bx net" x="828" y="936" width="350" height="206" rx="9"/>
+    <rect class="tab net" x="828" y="936" width="350" height="30" rx="9"/><rect class="tab net" x="828" y="950" width="350" height="16"/>
+    <text class="tabt" x="842" y="956">Network analysis tab</text>
+    <text class="d sm" x="842" y="988.0">Summary · Dataset · Quality control</text>
+    <text class="d sm" x="842" y="1007.5">Per-well network metrics</text>
+    <text class="d sm" x="842" y="1027.0">Comparison across chips</text>
+    <text class="d sm" x="842" y="1046.5">Channels (units) · Burst events</text>
+    <text class="d sm" x="842" y="1066.0">Population activity</text>
+    <text class="d sm" x="842" y="1085.5">Burst-detection diagnostics</text>
+    <text class="d sm" x="842" y="1105.0">Pipeline raster plots</text>
+    <text class="d sm" x="842" y="1124.5">Methods · Data sources</text>
+    <rect class="bx act" x="1194" y="936" width="350" height="206" rx="9"/>
+    <rect class="tab act" x="1194" y="936" width="350" height="30" rx="9"/><rect class="tab act" x="1194" y="950" width="350" height="16"/>
+    <text class="tabt" x="1208" y="956">Activity scan tab</text>
+    <text class="d sm" x="1208" y="988.0">Summary · Dataset · Quality control</text>
+    <text class="d sm" x="1208" y="1007.5">Per-well metrics</text>
+    <text class="d sm" x="1208" y="1027.0">Comparison across chips</text>
+    <text class="d sm" x="1208" y="1046.5">Electrodes, with activity maps</text>
+    <text class="d sm" x="1208" y="1066.0">Network electrode selection</text>
+    <text class="d sm" x="1208" y="1085.5">Activity scan vs Network recording</text>
+    <text class="d sm" x="1208" y="1105.0">Activity-scan figures</text>
+    <text class="d sm" x="1208" y="1124.5">Methods · Data sources</text>
+    <text class="d sm" x="828" y="1166">One file with the figures inside · every table also as CSV in report/tables/ · your AI adds to report/extras/</text>
+  </svg></div>
+</section>
+<section id="full">
+  <div class="cap"><span class="n">Fig 3</span><h2>End to end, with what lands in the results folder</h2>
+    <p>The whole path from the rig to the reports, with the results folder (step 6) opened up: every file written for each well, chip and date, and what is inside the MaxWell page and the basic report.</p></div>
+  <div class="fig"><svg id="svg-full" viewBox="0 50 1600 2010" role="img" aria-label="End to end from the MaxWell rig through the NAS, the bench, the analysis computers and the results folder to what lab members get; below, the results folder opened up into its Network analysis, Activity scan, Reports and Shared files folders, and the contents of the MaxWell page and the basic report.">
+    <defs>
+      <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head" d="M0 0L10 5L0 10z"/></marker>
+      <marker id="cn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head net" d="M0 0L10 5L0 10z"/></marker>
+      <marker id="ca" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head act" d="M0 0L10 5L0 10z"/></marker>
+      <marker id="cs" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head soon" d="M0 0L10 5L0 10z"/></marker>
+    </defs>
+    <text class="lbl" x="40" y="84">Recording</text>
+        <text class="lbl" x="280" y="84">Bench</text>
+        <text class="lbl" x="620" y="84">Analysis</text>
+        <text class="lbl" x="1120" y="84">Results</text>
+        <text class="lbl" x="1360" y="84">What you get</text>
+        <rect class="bx " x="40" y="110" width="200" height="110" rx="10"/>
+        <circle class="num" cx="40" cy="110" r="13"/><text class="numt" x="40" y="114.5" text-anchor="middle">1</text>
+        <text class="t" x="56" y="144">MaxWell rig</text>
+        <text class="d" x="56" y="170">records each chip:</text>
+        <text class="d" x="56" y="192">activity scan + Network</text>
+        <path class="ar " d="M140 220V266" marker-end="url(#c)"/>
+        <rect class="bx safe" x="40" y="268" width="200" height="150" rx="10"/>
+        <circle class="num" cx="40" cy="268" r="13"/><text class="numt" x="40" y="272.5" text-anchor="middle">2</text>
+        <text class="t" x="56" y="302">NAS</text>
+        <text class="d" x="56" y="328">raw recordings,</text>
+        <text class="d" x="56" y="350">one folder per date</text>
+        <rect class="badge" x="56" y="374" width="92" height="24" rx="12"/><text class="badget" x="102" y="390.5" text-anchor="middle">READ-ONLY</text>
+        <rect class="grp main" x="280" y="110" width="300" height="470" rx="14"/>
+        <text class="t" x="298" y="142">MEA Bench</text>
+        <text class="d" x="298" y="164">labtower1 · one program</text>
+        <rect class="bx " x="300" y="180" width="260" height="100" rx="10"/>
+        <circle class="num" cx="300" cy="180" r="13"/><text class="numt" x="300" y="184.5" text-anchor="middle">3</text>
+        <text class="t" x="316" y="214">Watcher</text>
+        <text class="d" x="316" y="240">checks every 30 s, waits</text>
+        <text class="d" x="316" y="262">until the copy is done</text>
+        <rect class="bx " x="300" y="300" width="260" height="140" rx="10"/>
+        <circle class="num" cx="300" cy="300" r="13"/><text class="numt" x="300" y="304.5" text-anchor="middle">4</text>
+        <text class="t" x="316" y="334">The line</text>
+        <rect class="pill pri" x="316" y="348" width="228" height="34" rx="8"/>
+        <text class="pillt" x="330" y="370">1st</text>
+        <text class="t s2" x="366" y="370">Priority runs</text>
+        <rect class="pill" x="316" y="390" width="228" height="34" rx="8"/>
+        <text class="pillt" x="330" y="412">2nd</text>
+        <text class="d sm" x="366" y="412">Regular, in arrival order</text>
+        <rect class="bx " x="300" y="458" width="260" height="92" rx="10"/>
+        <text class="t" x="316" y="492">Web page</text>
+        <text class="d" x="316" y="518">Dashboard, Reports, Settings</text>
+        <text class="d sm" x="300" y="572">+ run history, machine monitor</text>
+        <path class="ar " d="M240 300H262V230H298" marker-end="url(#c)"/>
+        <path class="ar " d="M430 280V298" marker-end="url(#c)"/>
+        <rect class="grp main" x="620" y="110" width="460" height="470" rx="14"/>
+        <text class="t" x="638" y="142">Analysis</text>
+        <text class="d" x="638" y="164"></text>
+        <rect class="bx act" x="640" y="180" width="200" height="100" rx="10"/>
+        <circle class="num" cx="640" cy="180" r="13"/><text class="numt" x="640" y="184.5" text-anchor="middle">5</text>
+        <text class="t" x="656" y="214">Activity scan</text>
+        <text class="d" x="656" y="240">whole-chip map + QC</text>
+        <text class="d" x="656" y="262">minutes per chip</text>
+        <rect class="bx net" x="860" y="180" width="200" height="100" rx="10"/>
+        <circle class="num" cx="860" cy="180" r="13"/><text class="numt" x="860" y="184.5" text-anchor="middle">5</text>
+        <text class="t" x="876" y="214">Network analysis</text>
+        <text class="d" x="876" y="240">MEA-Analysis pipeline</text>
+        <text class="d" x="876" y="262">spikes + network bursts</text>
+        <path class="ar a" d="M560 360H596V240H638" marker-end="url(#ca)"/>
+        <path class="ar n" d="M596 240V160H960V178" marker-end="url(#cn)"/>
+        <text class="lbl" x="640" y="304">runs on</text>
+        <rect class="bx " x="640" y="314" width="420" height="96" rx="10"/>
+        <text class="t" x="656" y="348">labtower1</text>
+        <text class="d" x="656" y="374">this computer · runs every job now</text>
+        <text class="d" x="656" y="396">big temporary files on its SSD, deleted after each job</text>
+        <path class="ar a" d="M740 280V312" marker-end="url(#ca)"/>
+        <path class="ar n" d="M960 280V312" marker-end="url(#cn)"/>
+        <path class="ar " d="M850 410V446" marker-end="url(#c)"/>
+        <text class="al" x="862" y="433">Network jobs, when switched on</text>
+        <rect class="bx " x="640" y="448" width="420" height="96" rx="10"/>
+        <text class="t" x="656" y="482">Slurm cluster, if needed</text>
+        <text class="d" x="656" y="508">queue “mea”, 3 computers</text>
+        <text class="d" x="656" y="530">switch on in Settings</text>
+        <path class="ar " d="M140 418V612H850V582" marker-end="url(#c)"/>
+        <text class="al" x="560" y="604">raw recordings are read, never changed</text>
+        <path class="ar " d="M1080 300H1118" marker-end="url(#c)"/>
+        <rect class="bx safe" x="1120" y="180" width="200" height="270" rx="10"/>
+        <circle class="num" cx="1120" cy="180" r="13"/><text class="numt" x="1120" y="184.5" text-anchor="middle">6</text>
+        <text class="t" x="1136" y="214">Results folder</text>
+        <text class="d" x="1136" y="240">on BenShalomLabServer</text>
+        <text class="d" x="1136" y="264">19 TB free of 22 TB</text>
+        <text class="d" x="1136" y="288"></text>
+        <text class="d" x="1136" y="312">every well checked:</text>
+        <text class="d" x="1136" y="336">Done · Partial · Failed</text>
+        <text class="d" x="1136" y="360"></text>
+        <text class="d" x="1136" y="384">per date: Network,</text>
+        <text class="d" x="1136" y="408">ActivityScan, reports</text>
+        <path class="ar" d="M1320 330H1340"/><path class="ar" d="M1340 225V555"/>
+        <path class="ar " d="M1340 225H1358" marker-end="url(#c)"/>
+        <rect class="bx " x="1360" y="180" width="200" height="90" rx="10"/>
+        <circle class="num" cx="1360" cy="180" r="13"/><text class="numt" x="1360" y="184.5" text-anchor="middle">7</text>
+        <text class="t" x="1376" y="214">MaxWell page</text>
+        <text class="d" x="1376" y="240">per chip, in the browser</text>
+        <path class="ar " d="M1340 335H1358" marker-end="url(#c)"/>
+        <rect class="bx " x="1360" y="290" width="200" height="90" rx="10"/>
+        <text class="t" x="1376" y="324">AI report</text>
+        <text class="d" x="1376" y="350">basic report + AI write-up</text>
+        <path class="ar " d="M1340 445H1358" marker-end="url(#c)"/>
+        <rect class="bx " x="1360" y="400" width="200" height="90" rx="10"/>
+        <text class="t" x="1376" y="434">Dashboard</text>
+        <text class="d" x="1376" y="460">live progress + history</text>
+        <path class="ar s" d="M1340 555H1358" marker-end="url(#cs)"/>
+        <rect class="bx soon" x="1360" y="510" width="200" height="90" rx="10"/>
+        <text class="t" x="1376" y="544">OneDrive copy</text>
+        <text class="d" x="1376" y="570">activity scans · needs IT</text>
+        <rect class="bx " x="300" y="650" width="260" height="90" rx="10"/>
+        <text class="t" x="316" y="684">Lab members</text>
+        <text class="d" x="316" y="710">any browser on the lab network</text>
+        <path class="ar " d="M530 648V552" marker-end="url(#c)" marker-start="url(#c)"/>
+        <rect class="bx " x="1120" y="650" width="200" height="90" rx="10"/>
+        <text class="t" x="1136" y="684">AI assistant</text>
+        <text class="d" x="1136" y="710">you run it in a terminal</text>
+        <text class="d" x="1136" y="732">Claude, Codex, ChatGPT…</text>
+        <path class="ar " d="M1220 452V646" marker-end="url(#c)"/>
+        <text class="al" x="1230" y="560">reads</text>
+        <path class="ar " d="M1320 695H1584V335H1562" marker-end="url(#c)"/>
+        <text class="al" x="1450" y="687" text-anchor="middle">adds the write-up</text>
+    <path class="ar" d="M1135 452V478H1100V854" marker-end="url(#c)"/>
+    <text class="al" x="1092" y="820" text-anchor="end">inside the results folder</text>
+    <g transform="translate(0,800)"><rect class="bx safe" x="40" y="56" width="1520" height="74" rx="10"/>
+    <text class="t" x="56" y="88">Results folder</text>
+    <text class="fn" x="200" y="88">/mnt/MaxwellData_Backup/MEA_Analysis/&lt;project&gt;/</text>
+    <text class="d" x="56" y="114">on BenShalomLabServer · one folder per project · the bench writes only here; the NAS is only read</text>
+    <rect class="lane net" x="40" y="170" width="362" height="590" rx="12"/>
+    <text class="t" x="56" y="202">Network analysis</text>
+    <text class="m" x="56" y="225">&lt;date&gt;/&lt;chip&gt;/Network/&lt;run&gt;/wellNNN/</text>
+    <text class="d sm" x="56" y="246">one folder per well · MEA-Analysis, spike detection only</text>
+    <line class="sep" x1="56" y1="260" x2="386" y2="260"/>
+    <text class="fn" x="56" y="284">network_results.json</text>
+    <text class="d sm" x="56" y="303">network bursts, fragments, superbursts, checks</text>
+    <text class="fn" x="56" y="328">unit_stats.csv</text>
+    <text class="d sm" x="56" y="347">each channel's firing rate and burstiness</text>
+    <text class="fn" x="56" y="372">spike_times.npy</text>
+    <text class="d sm" x="56" y="391">every detected spike</text>
+    <text class="fn" x="56" y="416">network_plot_data.npz</text>
+    <text class="d sm" x="56" y="435">the data behind the plots</text>
+    <text class="fn" x="56" y="460">raster_burst_plot  .png .svg</text>
+    <text class="d sm" x="56" y="479">whole recording, plus 30 s and 60 s views</text>
+    <text class="fn" x="56" y="504">processing_info.json</text>
+    <text class="d sm" x="56" y="523">how it was run (no spike sorting)</text>
+    <text class="fn" x="56" y="548">checkpoints/…checkpoint.json</text>
+    <text class="d sm" x="56" y="567">how far the well got → Done · Partial · Failed</text>
+    <text class="fn" x="56" y="592">&lt;run&gt;_&lt;well&gt;_pipeline.log</text>
+    <text class="d sm" x="56" y="611">what the analysis wrote as it ran</text>
+    <text class="fn" x="56" y="636">binary/</text>
+    <text class="d sm" x="56" y="655">big temporary file, emptied after the job</text>
+    <rect class="lane act" x="426" y="170" width="362" height="590" rx="12"/>
+    <text class="t" x="442" y="202">Activity scan</text>
+    <text class="m" x="442" y="225">ActivityScan/&lt;date&gt;/&lt;chip&gt;/&lt;run&gt;/</text>
+    <text class="d sm" x="442" y="246">one folder per chip · the bench's own scan</text>
+    <line class="sep" x1="442" y1="260" x2="772" y2="260"/>
+    <rect class="hl act" x="434" y="266" width="346" height="42" rx="7"/>
+    <rect class="tag act" x="726" y="272" width="46" height="18" rx="9"/>
+    <text class="tagt" x="749" y="285.5" text-anchor="middle">HTML</text>
+    <text class="fn" x="442" y="284">maxwell_summary.html</text>
+    <text class="d sm" x="442" y="303">MaxWell-style page for the chip</text>
+    <text class="fn" x="442" y="328">summary.json</text>
+    <text class="d sm" x="442" y="347">~40 numbers per well: activity, bursts, links, QC</text>
+    <text class="fn" x="442" y="372">per_electrode.csv</text>
+    <text class="d sm" x="442" y="391">firing rate and amplitude of every electrode</text>
+    <text class="fn" x="442" y="416">plate_overview.png</text>
+    <text class="d sm" x="442" y="435">all wells side by side</text>
+    <text class="fn" x="442" y="460">group_comparison.png</text>
+    <text class="d sm" x="442" y="479">groups compared, e.g. by preparation</text>
+    <text class="fn" x="442" y="504">well000_activity.png …</text>
+    <text class="d sm" x="442" y="523">activity map, one per well</text>
+    <text class="fn" x="442" y="548">well000_network.png …</text>
+    <text class="d sm" x="442" y="567">network bursts, one per well</text>
+    <text class="fn" x="442" y="592">well000_functional.png …</text>
+    <text class="d sm" x="442" y="611">functional connectivity, one per well</text>
+    <text class="lbl" x="442" y="640">In ActivityScan/ itself</text>
+    <text class="fn" x="442" y="666">activity_scan_index.json</text>
+    <text class="d sm" x="442" y="685">list of every scan done</text>
+    <text class="fn" x="442" y="710">orchestration_logs/</text>
+    <text class="d sm" x="442" y="729">one log per date</text>
+    <rect class="bx" x="812" y="170" width="362" height="590" rx="12"/>
+    <text class="t" x="828" y="202">Reports</text>
+    <text class="m" x="828" y="225">AI_HANDOFF/&lt;time&gt;_&lt;date&gt;/</text>
+    <text class="d sm" x="828" y="246">one folder per report · made when a date finishes</text>
+    <line class="sep" x1="828" y1="260" x2="1158" y2="260"/>
+    <rect class="hl " x="820" y="266" width="346" height="42" rx="7"/>
+    <rect class="tag ink" x="1112" y="272" width="46" height="18" rx="9"/>
+    <text class="tagt" x="1135" y="285.5" text-anchor="middle">HTML</text>
+    <text class="fn" x="828" y="284">report/report.html</text>
+    <text class="d sm" x="828" y="303">the basic report, two tabs</text>
+    <text class="fn" x="828" y="328">report/tables/*.csv</text>
+    <text class="d sm" x="828" y="347">18 tables: every number in the report</text>
+    <text class="fn" x="828" y="372">PROMPT.md</text>
+    <text class="d sm" x="828" y="391">note for your AI: what to do, exact paths</text>
+    <text class="fn" x="828" y="416">REQUIREMENTS.md</text>
+    <text class="d sm" x="828" y="435">your instructions from the AI report tab</text>
+    <text class="fn" x="828" y="460">skills.md</text>
+    <text class="d sm" x="828" y="479">the rules, and what each measurement means</text>
+    <text class="fn" x="828" y="504">MANIFEST.json</text>
+    <text class="d sm" x="828" y="523">every result file the report used</text>
+    <rect class="opt" x="820" y="530" width="346" height="42" rx="7"/>
+    <text class="fn" x="828" y="548">report/extras/</text>
+    <text class="d sm" x="828" y="567">added by your AI, only when you run it</text>
+    <rect class="bx" x="1198" y="170" width="362" height="590" rx="12"/>
+    <text class="t" x="1214" y="202">Shared files</text>
+    <text class="m" x="1214" y="225">&lt;project&gt;/  and  MEA_Analysis/</text>
+    <text class="d sm" x="1214" y="246">logs and helpers</text>
+    <line class="sep" x1="1214" y1="260" x2="1544" y2="260"/>
+    <text class="lbl" x="1214" y="288">In &lt;project&gt;/</text>
+    <text class="fn" x="1214" y="314">orchestration_logs/</text>
+    <text class="d sm" x="1214" y="333">&lt;date&gt;_network_&lt;time&gt;.log, one per date</text>
+    <text class="fn" x="1214" y="358">&lt;project&gt;_y_max_summary.json</text>
+    <text class="d sm" x="1214" y="377">peak of each activity plot, for one scale</text>
+    <text class="lbl" x="1214" y="406">In MEA_Analysis/ (all projects)</text>
+    <text class="fn" x="1214" y="432">AI_REPORT_INSTRUCTIONS.md</text>
+    <text class="d sm" x="1214" y="451">how to make an AI report</text>
+    <text class="fn" x="1214" y="476">report_tools/</text>
+    <text class="d sm" x="1214" y="495">the report script and skills.md</text>
+    <text class="fn" x="1214" y="520">run_pipeline_driver_&lt;time&gt;.log</text>
+    <text class="d sm" x="1214" y="539">one per Network analysis start</text>
+    <path class="ar " d="M221 130V168" marker-end="url(#c)"/>
+    <path class="ar " d="M607 130V168" marker-end="url(#c)"/>
+    <path class="ar " d="M993 130V168" marker-end="url(#c)"/>
+    <path class="ar " d="M1379 130V168" marker-end="url(#c)"/>
+    <path class="ar act" d="M606 760V848" marker-end="url(#ca)"/>
+    <text class="al" x="618" y="814">opens as</text>
+    <path class="ar " d="M992 760V848" marker-end="url(#c)"/>
+    <text class="al" x="1004" y="814">opens as</text>
+    <rect class="bx act" x="40" y="850" width="740" height="340" rx="12"/>
+    <text class="fn big" x="56" y="884">maxwell_summary.html</text>
+    <text class="d" x="290" y="884">one page per chip, laid out like the MaxWell software</text>
+    <text class="d sm" x="56" y="910">Progress → Details → What it produced → Open  ·  made from the chip's saved spikes and electrode map</text>
+    <rect class="bx" x="56" y="936" width="228" height="196" rx="9"/>
+    <text class="t s" x="70" y="968">1  Network Analysis</text>
+    <text class="d sm" x="70" y="998">per well, from the</text>
+    <text class="d sm" x="70" y="1022">Network recording:</text>
+    <text class="d sm" x="70" y="1046">spike raster over the</text>
+    <text class="d sm" x="70" y="1070">network activity trace</text>
+    <rect class="bx" x="296" y="936" width="228" height="196" rx="9"/>
+    <text class="t s" x="310" y="968">2  Active Area</text>
+    <text class="d sm" x="310" y="998">per well, from the</text>
+    <text class="d sm" x="310" y="1022">activity scan: electrodes</text>
+    <text class="d sm" x="310" y="1046">active by both firing</text>
+    <text class="d sm" x="310" y="1070">rate and amplitude</text>
+    <rect class="bx" x="536" y="936" width="228" height="196" rx="9"/>
+    <text class="t s" x="550" y="968">3  Results View</text>
+    <text class="d sm" x="550" y="998">pick a well: firing rate,</text>
+    <text class="d sm" x="550" y="1022">spike amplitude and</text>
+    <text class="d sm" x="550" y="1046">active electrodes across</text>
+    <text class="d sm" x="550" y="1070">the array, with histograms</text>
+    <text class="d sm" x="56" y="1166">One file with the figures inside · reads only the spikes MaxWell saved, never the raw traces</text>
+    <rect class="bx" x="812" y="850" width="748" height="340" rx="12"/>
+    <text class="fn big" x="828" y="884">report.html</text>
+    <text class="d" x="966" y="884">one basic report per date, in two tabs</text>
+    <text class="d sm" x="828" y="910">AI report tab → Open report  ·  made from network_results.json, unit_stats.csv, summary.json, per_electrode.csv</text>
+    <rect class="bx net" x="828" y="936" width="350" height="206" rx="9"/>
+    <rect class="tab net" x="828" y="936" width="350" height="30" rx="9"/><rect class="tab net" x="828" y="950" width="350" height="16"/>
+    <text class="tabt" x="842" y="956">Network analysis tab</text>
+    <text class="d sm" x="842" y="988.0">Summary · Dataset · Quality control</text>
+    <text class="d sm" x="842" y="1007.5">Per-well network metrics</text>
+    <text class="d sm" x="842" y="1027.0">Comparison across chips</text>
+    <text class="d sm" x="842" y="1046.5">Channels (units) · Burst events</text>
+    <text class="d sm" x="842" y="1066.0">Population activity</text>
+    <text class="d sm" x="842" y="1085.5">Burst-detection diagnostics</text>
+    <text class="d sm" x="842" y="1105.0">Pipeline raster plots</text>
+    <text class="d sm" x="842" y="1124.5">Methods · Data sources</text>
+    <rect class="bx act" x="1194" y="936" width="350" height="206" rx="9"/>
+    <rect class="tab act" x="1194" y="936" width="350" height="30" rx="9"/><rect class="tab act" x="1194" y="950" width="350" height="16"/>
+    <text class="tabt" x="1208" y="956">Activity scan tab</text>
+    <text class="d sm" x="1208" y="988.0">Summary · Dataset · Quality control</text>
+    <text class="d sm" x="1208" y="1007.5">Per-well metrics</text>
+    <text class="d sm" x="1208" y="1027.0">Comparison across chips</text>
+    <text class="d sm" x="1208" y="1046.5">Electrodes, with activity maps</text>
+    <text class="d sm" x="1208" y="1066.0">Network electrode selection</text>
+    <text class="d sm" x="1208" y="1085.5">Activity scan vs Network recording</text>
+    <text class="d sm" x="1208" y="1105.0">Activity-scan figures</text>
+    <text class="d sm" x="1208" y="1124.5">Methods · Data sources</text>
+    <text class="d sm" x="828" y="1166">One file with the figures inside · every table also as CSV in report/tables/ · your AI adds to report/extras/</text></g>
+    <circle class="num" cx="40" cy="856" r="13"/><text class="numt" x="40" y="860.5" text-anchor="middle">6</text>
+    <text class="note" x="40" y="2030">Never writes to the NAS  ·  temporary files deleted after every job  ·  every copy checked before anything is removed  ·  everything shows live on the Dashboard</text>
   </svg></div>
 </section>
 <footer>Source: the bench's code and its live settings on labtower1. Analyses currently run on labtower1; the Slurm cluster is one switch away in Settings.</footer>
