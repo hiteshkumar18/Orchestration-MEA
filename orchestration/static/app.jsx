@@ -223,22 +223,37 @@ function Confirm({ask,onClose}){
     </div></>);
 }
 
+// The last folder looked at, so changing page or reloading does not mean
+// typing the whole path again. Kept only in this browser.
+const remember=(k,v)=>{try{v?localStorage.setItem(k,v):localStorage.removeItem(k);}catch(e){}};
+const recall=k=>{try{return localStorage.getItem(k)||"";}catch(e){return"";}};
+
 function Browser({initial,onPick,onClose}){
-  const [d,setD]=useState(null),[p,setP]=useState(initial||""),[e,setE]=useState("");
+  const [d,setD]=useState(null),[p,setP]=useState(initial||recall("mea-browse")),[e,setE]=useState("");
+  const [busy,setBusy]=useState(false);
+  const seq=useRef(0);
   const load=useCallback(async q=>{
-    try{setE("");const r=await api("/api/browse",{method:"POST",body:JSON.stringify({path:q})});
-        setD(r);setP(r.path);}catch(x){setE(x.message);}},[]);
-  useEffect(()=>{load(initial||"");},[load,initial]);
+    const n=++seq.current;setBusy(true);setE("");
+    try{const r=await api("/api/browse",{method:"POST",body:JSON.stringify({path:q,budget:1.5})});
+        if(n!==seq.current)return;   // a later click won
+        setD(r);setP(r.path);remember("mea-browse",r.path);}
+    catch(x){if(n===seq.current)setE(x.message);}
+    finally{if(n===seq.current)setBusy(false);}},[]);
+  useEffect(()=>{load(initial||recall("mea-browse"));},[load,initial]);
   return (
     <div className="br">
       <div className="br-p">
         <input className="inp mono" value={p} onChange={ev=>setP(ev.target.value)}
-               onKeyDown={ev=>ev.key==="Enter"&&load(p)} aria-label="Folder path"/>
+               onKeyDown={ev=>ev.key==="Enter"&&load(p)} aria-label="Folder path"
+               title="Type part of a path and press Go: each folder name is completed when only one folder starts with it"/>
         <button className="btn sm" onClick={()=>load(p)}>Go</button>
-        <button className="btn ink sm" onClick={()=>{onPick(p);onClose();}}>Use this folder</button>
+        <button className="btn ink sm" disabled={busy} onClick={()=>{onPick(p);onClose();}}>Use this folder</button>
       </div>
       {e&&<div style={{padding:"10px 14px",color:"var(--red)",fontSize:13.5}}>{e}</div>}
-      <div className="br-l">
+      {!e&&d?.note&&<div className="hint" style={{padding:"10px 14px"}}>{d.note}</div>}
+      {busy&&<div className="hint" style={{padding:"10px 14px",display:"flex",gap:8,alignItems:"center"}}>
+        <span className="spin"/> Reading the folder…</div>}
+      <div className="br-l" style={busy?{opacity:.5}:null}>
         {d?.parent&&<div className="br-i" onClick={()=>load(d.parent)}><Folder s={15}/><span className="n">.. (up one level)</span></div>}
         {d?.entries?.length===0&&<div className="hint" style={{padding:14}}>No folders inside.</div>}
         {d?.entries?.map(x=>(
@@ -436,7 +451,7 @@ function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onRe
 function AddRecordings({projects,toast,ask,onQueued}){
   const watched=(projects||[]).filter(p=>p.exists!==false);
   const first=(watched.find(p=>!p.paused)||watched[0])?.path||"";
-  const [dir,setDir]=useState(first);
+  const [dir,setDir]=useState(()=>recall("mea-add-dir")||first);
   const [entries,setEntries]=useState(null);
   const [info,setInfo]=useState({});
   const [sel,setSel]=useState({});
@@ -446,13 +461,14 @@ function AddRecordings({projects,toast,ask,onQueued}){
   const [browse,setBrowse]=useState(false);
   const [checking,setChecking]=useState(false);
 
+  const [unchecked,setUnchecked]=useState(0);
   const load=useCallback(async path=>{
-    setEntries(null);setSel({});
+    setEntries(null);setSel({});setUnchecked(0);
     try{
-      const r=await api("/api/browse",{method:"POST",body:JSON.stringify({path})});
-      setDir(r.path);
+      const r=await api("/api/browse",{method:"POST",body:JSON.stringify({path,budget:20})});
+      setDir(r.path);remember("mea-add-dir",r.path);
       const runs=(r.entries||[]).filter(x=>x.is_run);
-      setEntries(runs);
+      setEntries(runs);setUnchecked(r.unchecked||0);
       setInfo({});
       if(runs.length){
         setChecking(true);
@@ -462,7 +478,10 @@ function AddRecordings({projects,toast,ask,onQueued}){
       }
     }catch(e){setEntries([]);setChecking(false);toast("Could not read that folder",e.message,"error");}
   },[toast]);
-  useEffect(()=>{if(first)load(first);},[first,load]);
+  // Open where this person last looked, else the first watched project.
+  const started=useRef(false);
+  useEffect(()=>{const at=recall("mea-add-dir")||first;
+    if(at&&!started.current){started.current=true;load(at);}},[first,load]);
 
   // "Analysed" only when every analysis for the date is finished and its
   // results are still there (whoever ran it).
@@ -513,12 +532,14 @@ function AddRecordings({projects,toast,ask,onQueued}){
     {entries===null
       ? <div className="tiles">{[0,1,2,3,4,5].map(k=><div key={k} className="skel" style={{height:96}}/>)}</div>
       : entries.length===0
-        ? <Callout kind="amber" icon={<Alert s={17}/>}>No recording dates were found in this folder. Choose the folder that
+        ? <Callout kind="amber" icon={<Alert s={17}/>}>No recording dates were found in this folder{unchecked?
+            ` (${unchecked} folder${unchecked===1?" was":"s were"} too big to check)`:""}. Choose the folder that
             <b> contains</b> the date folders (like <span className="mono">260818</span>).</Callout>
         : <>
             <div style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}}>
               {checking&&<span className="hint" style={{display:"flex",gap:8,alignItems:"center"}}>
                 <span className="spin"/> Checking which dates were already analysed…</span>}
+              {unchecked>0&&<span className="hint">{unchecked} folder{unchecked===1?" was":"s were"} too big to check and {unchecked===1?"is":"are"} not shown.</span>}
               <button className="btn sm" disabled={checking||!fresh.length}
                       onClick={()=>setSel(Object.fromEntries(fresh.map(x=>[x.path,true])))}>Select all new ({fresh.length})</button>
               {chosen.length>0&&<button className="btn ghost sm" onClick={()=>setSel({})}>Clear selection</button>}
@@ -684,13 +705,16 @@ function ProjectRow({p,watching,user,acts,busy,onPause,onRemove}){
 }
 
 function WatchedProjects({projects,user,toast,ask,onChange,watching}){
-  const [path,setPath]=useState("");
+  const [path,setPathNow]=useState(()=>recall("mea-watch-path"));
+  const setPath=v=>{setPathNow(v);remember("mea-watch-path",v);};
   const [br,setBr]=useState(false);
   const [chk,setChk]=useState(null);
   const [busy,setBusy]=useState(false);
   const list=projects||[];
   const check=async p=>{p=(p??path).trim();if(!p)return;setPath(p);setBusy(true);
-    try{setChk(await api("/api/projects/check",{method:"POST",body:JSON.stringify({path:p})}));}
+    try{const r=await api("/api/projects/check",{method:"POST",body:JSON.stringify({path:p})});
+        if(r.path&&r.path!==p)setPath(r.path);   // the server completed a partly typed path
+        setChk(r);}
     catch(e){setChk({ok:false,say:e.message,suggestions:[],problems:[]});}
     finally{setBusy(false);}};
   const add=async p=>{setBusy(true);

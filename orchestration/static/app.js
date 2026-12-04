@@ -598,31 +598,52 @@ function Confirm({
     onClick: () => onClose(true)
   }, ask.ok || "Continue"))));
 }
+const remember = (k, v) => {
+  try {
+    v ? localStorage.setItem(k, v) : localStorage.removeItem(k);
+  } catch (e) {}
+};
+const recall = k => {
+  try {
+    return localStorage.getItem(k) || "";
+  } catch (e) {
+    return "";
+  }
+};
 function Browser({
   initial,
   onPick,
   onClose
 }) {
   const [d, setD] = useState(null),
-    [p, setP] = useState(initial || ""),
+    [p, setP] = useState(initial || recall("mea-browse")),
     [e, setE] = useState("");
+  const [busy, setBusy] = useState(false);
+  const seq = useRef(0);
   const load = useCallback(async q => {
+    const n = ++seq.current;
+    setBusy(true);
+    setE("");
     try {
-      setE("");
       const r = await api("/api/browse", {
         method: "POST",
         body: JSON.stringify({
-          path: q
+          path: q,
+          budget: 1.5
         })
       });
+      if (n !== seq.current) return;
       setD(r);
       setP(r.path);
+      remember("mea-browse", r.path);
     } catch (x) {
-      setE(x.message);
+      if (n === seq.current) setE(x.message);
+    } finally {
+      if (n === seq.current) setBusy(false);
     }
   }, []);
   useEffect(() => {
-    load(initial || "");
+    load(initial || recall("mea-browse"));
   }, [load, initial]);
   return React.createElement("div", {
     className: "br"
@@ -633,12 +654,14 @@ function Browser({
     value: p,
     onChange: ev => setP(ev.target.value),
     onKeyDown: ev => ev.key === "Enter" && load(p),
-    "aria-label": "Folder path"
+    "aria-label": "Folder path",
+    title: "Type part of a path and press Go: each folder name is completed when only one folder starts with it"
   }), React.createElement("button", {
     className: "btn sm",
     onClick: () => load(p)
   }, "Go"), React.createElement("button", {
     className: "btn ink sm",
+    disabled: busy,
     onClick: () => {
       onPick(p);
       onClose();
@@ -649,8 +672,26 @@ function Browser({
       color: "var(--red)",
       fontSize: 13.5
     }
-  }, e), React.createElement("div", {
-    className: "br-l"
+  }, e), !e && d?.note && React.createElement("div", {
+    className: "hint",
+    style: {
+      padding: "10px 14px"
+    }
+  }, d.note), busy && React.createElement("div", {
+    className: "hint",
+    style: {
+      padding: "10px 14px",
+      display: "flex",
+      gap: 8,
+      alignItems: "center"
+    }
+  }, React.createElement("span", {
+    className: "spin"
+  }), " Reading the folder\u2026"), React.createElement("div", {
+    className: "br-l",
+    style: busy ? {
+      opacity: .5
+    } : null
   }, d?.parent && React.createElement("div", {
     className: "br-i",
     onClick: () => load(d.parent)
@@ -1064,7 +1105,7 @@ function AddRecordings({
 }) {
   const watched = (projects || []).filter(p => p.exists !== false);
   const first = (watched.find(p => !p.paused) || watched[0])?.path || "";
-  const [dir, setDir] = useState(first);
+  const [dir, setDir] = useState(() => recall("mea-add-dir") || first);
   const [entries, setEntries] = useState(null);
   const [info, setInfo] = useState({});
   const [sel, setSel] = useState({});
@@ -1073,19 +1114,24 @@ function AddRecordings({
   const [busy, setBusy] = useState(false);
   const [browse, setBrowse] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [unchecked, setUnchecked] = useState(0);
   const load = useCallback(async path => {
     setEntries(null);
     setSel({});
+    setUnchecked(0);
     try {
       const r = await api("/api/browse", {
         method: "POST",
         body: JSON.stringify({
-          path
+          path,
+          budget: 20
         })
       });
       setDir(r.path);
+      remember("mea-add-dir", r.path);
       const runs = (r.entries || []).filter(x => x.is_run);
       setEntries(runs);
+      setUnchecked(r.unchecked || 0);
       setInfo({});
       if (runs.length) {
         setChecking(true);
@@ -1111,8 +1157,13 @@ function AddRecordings({
       toast("Could not read that folder", e.message, "error");
     }
   }, [toast]);
+  const started = useRef(false);
   useEffect(() => {
-    if (first) load(first);
+    const at = recall("mea-add-dir") || first;
+    if (at && !started.current) {
+      started.current = true;
+      load(at);
+    }
   }, [first, load]);
   const done = p => {
     const j = info[p]?.jobs || [];
@@ -1232,7 +1283,7 @@ function AddRecordings({
     icon: React.createElement(Alert, {
       s: 17
     })
-  }, "No recording dates were found in this folder. Choose the folder that", React.createElement("b", null, " contains"), " the date folders (like ", React.createElement("span", {
+  }, "No recording dates were found in this folder", unchecked ? ` (${unchecked} folder${unchecked === 1 ? " was" : "s were"} too big to check)` : "", ". Choose the folder that", React.createElement("b", null, " contains"), " the date folders (like ", React.createElement("span", {
     className: "mono"
   }, "260818"), ").") : React.createElement(React.Fragment, null, React.createElement("div", {
     style: {
@@ -1250,7 +1301,9 @@ function AddRecordings({
     }
   }, React.createElement("span", {
     className: "spin"
-  }), " Checking which dates were already analysed\u2026"), React.createElement("button", {
+  }), " Checking which dates were already analysed\u2026"), unchecked > 0 && React.createElement("span", {
+    className: "hint"
+  }, unchecked, " folder", unchecked === 1 ? " was" : "s were", " too big to check and ", unchecked === 1 ? "is" : "are", " not shown."), React.createElement("button", {
     className: "btn sm",
     disabled: checking || !fresh.length,
     onClick: () => setSel(Object.fromEntries(fresh.map(x => [x.path, true])))
@@ -1648,7 +1701,11 @@ function WatchedProjects({
   onChange,
   watching
 }) {
-  const [path, setPath] = useState("");
+  const [path, setPathNow] = useState(() => recall("mea-watch-path"));
+  const setPath = v => {
+    setPathNow(v);
+    remember("mea-watch-path", v);
+  };
   const [br, setBr] = useState(false);
   const [chk, setChk] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -1659,12 +1716,14 @@ function WatchedProjects({
     setPath(p);
     setBusy(true);
     try {
-      setChk(await api("/api/projects/check", {
+      const r = await api("/api/projects/check", {
         method: "POST",
         body: JSON.stringify({
           path: p
         })
-      }));
+      });
+      if (r.path && r.path !== p) setPath(r.path);
+      setChk(r);
     } catch (e) {
       setChk({
         ok: false,

@@ -62,7 +62,8 @@ from mea_repo import (  # noqa: E402
 import native_picker  # noqa: E402
 from watcher import (  # noqa: E402
     JobConfig, Watcher, DEFAULT_WORK_DIR, JOB_LABELS,
-    check_watch_folder, find_recordings, has_finished_marker, list_h5, path_is_within, same_path,
+    check_watch_folder, find_recordings, has_finished_marker, list_h5, ListingTimeout,
+    path_is_within, same_path,
 )
 import handoff  # noqa: E402
 from accounts import Accounts  # noqa: E402
@@ -292,6 +293,9 @@ CLUSTER_FIELDS = ("executor", "slurm_nodes", "slurm_nas_here", "slurm_cpus", "sl
 
 class BrowsePayload(BaseModel):
     path: str = ""
+    # Seconds to spend finding recordings in the folders listed. The picker
+    # passes a few; Add recordings waits longer. None: no limit.
+    budget: Optional[float] = None
 
 
 class PickPayload(BaseModel):
@@ -524,30 +528,84 @@ def api_set_config(payload: ConfigPayload, request: Request):
 # --------------------------------------------------------------------------- #
 # Routes — helpers
 # --------------------------------------------------------------------------- #
+def _subfolders(p: Path) -> list[Path]:
+    return sorted((c for c in p.iterdir() if c.is_dir() and not c.name.startswith(".")),
+                  key=lambda c: c.name.lower())
+
+
+def resolve_typed_path(raw: str) -> tuple[Path, str, str]:
+    """The folder a typed path means, as (folder, filter, note).
+
+    A path that exists is used as it is. Otherwise each part is completed when
+    exactly one folder there starts with it (case ignored), so ``/mnt/ben/raw``
+    finds ``/mnt/benshalom-nas/raw_data``. Where that is not possible, stop at
+    the last folder that exists: ``filter`` is the part typed after it when
+    several folders start with it, and ``note`` says what happened.
+    """
+    p = Path(raw.strip() or str(Path.home())).expanduser()
+    if not p.is_absolute():
+        p = Path.home() / p
+    if p.exists():
+        return (p if p.is_dir() else p.parent), "", ""
+    cur = Path(p.anchor)
+    for part in p.parts[1:]:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        if (cur / part).is_dir():
+            cur = cur / part
+            continue
+        try:
+            subs = _subfolders(cur)
+        except OSError:
+            subs = []
+        low = part.lower()
+        hits = [c for c in subs if c.name.lower() == low] or \
+               [c for c in subs if c.name.lower().startswith(low)]
+        if len(hits) == 1:
+            cur = hits[0]
+            continue
+        if hits:
+            return cur, part, f"Several folders here start with “{part}”. Pick one."
+        return cur, "", f"There is no folder starting with “{part}” here, so this shows {cur}."
+    return cur, "", ""
+
+
 @app.post("/api/browse")
 def api_browse(payload: BrowsePayload):
-    """List subdirectories so the UI can offer a server-side path picker."""
-    raw = payload.path.strip() or str(Path.home())
-    p = Path(raw).expanduser()
-    if not p.exists():
-        raise HTTPException(404, f"Path does not exist: {p}")
-    if not p.is_dir():
-        p = p.parent
+    """List subdirectories so the UI can offer a server-side path picker.
+
+    Read-only. A typed path that does not exist is completed where it can be
+    (see ``resolve_typed_path``) instead of refused.
+    """
+    p, filt, note = resolve_typed_path(payload.path)
     try:
-        entries = sorted(
-            (c for c in p.iterdir() if c.is_dir() and not c.name.startswith(".")),
-            key=lambda c: c.name.lower(),
-        )
+        entries = _subfolders(p)
     except PermissionError:
         raise HTTPException(403, f"Permission denied: {p}")
+    if filt:
+        entries = [c for c in entries if c.name.lower().startswith(filt.lower())]
 
     cfg = get_watcher().cfg
-    items = []
+    deadline = time.time() + payload.budget if payload.budget is not None else None
+    items, unchecked = [], 0
     for c in entries:
         # One cached, depth-limited listing per folder answers all three
         # questions. This used to be up to four full rglob walks per child,
         # which over the NAS made the picker take minutes during a job.
-        found = list_h5(c, cfg.h5_glob)
+        # Past the budget the rest are listed by name only: a folder holding
+        # a whole lab's data takes a minute or more to walk.
+        try:
+            found = list_h5(c, cfg.h5_glob, deadline=deadline)
+        except ListingTimeout:
+            unchecked += 1
+            items.append({"name": c.name, "path": str(c), "is_run": None,
+                          "recordings": None, "finished": None})
+            continue
+        except OSError:
+            found = []
         recs = [r for r in found if not cfg.assay_subfolder or cfg.assay_subfolder in r.parts]
         rec = recs[0] if recs else (found[0] if found else None)
         items.append({
@@ -559,7 +617,8 @@ def api_browse(payload: BrowsePayload):
                                              listing=found)
                          if rec is not None else None),
         })
-    return {"path": str(p), "parent": str(p.parent) if p.parent != p else None, "entries": items}
+    return {"path": str(p), "parent": str(p.parent) if p.parent != p else None,
+            "entries": items, "note": note, "unchecked": unchecked}
 
 
 class PythonPayload(BaseModel):
@@ -764,9 +823,15 @@ def api_project_check(payload: ProjectPayload):
     """What a folder is, before adding it: a project, the lab folder, the
     outer project folder or a date. Only lists folders."""
     cfg = get_watcher().cfg
-    res = check_watch_folder(payload.path)
-    problems = _project_problems(cfg, payload.path) if res["kind"] != "missing" else []
-    return {**res, "path": payload.path, "problems": problems,
+    path = payload.path.strip()
+    # A partly typed path that leads to exactly one folder is checked as that.
+    if path and not Path(path).expanduser().exists():
+        done, filt, note = resolve_typed_path(path)
+        if not filt and not note:
+            path = str(done)
+    res = check_watch_folder(path)
+    problems = _project_problems(cfg, path) if res["kind"] != "missing" else []
+    return {**res, "path": path, "problems": problems,
             "ok": res["ok"] and not problems}
 
 

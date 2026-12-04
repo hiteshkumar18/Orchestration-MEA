@@ -719,13 +719,22 @@ _listing_cache: dict[tuple[str, str], tuple[float, list[Path]]] = {}
 _listing_lock = threading.Lock()
 
 
+class ListingTimeout(Exception):
+    """A listing passed its deadline. Nothing is cached for that folder."""
+
+
 def list_h5(run_dir: Path, h5_glob: str = "data.raw.h5",
-            max_age: float = LISTING_TTL_SECONDS) -> list[Path]:
+            max_age: float = LISTING_TTL_SECONDS,
+            deadline: Optional[float] = None) -> list[Path]:
     """Every file under ``run_dir`` matching ``h5_glob``, depth-limited, cached.
 
     One pruned ``os.walk`` answers every question asked of a folder — which
     recordings it holds, which assays, where their metadata sits — so callers
     share this rather than each running their own ``rglob``. Read-only.
+
+    With ``deadline`` (a ``time.time()`` value), gives up with
+    ``ListingTimeout`` once it passes: a whole lab's folder on the NAS takes
+    minutes to walk, and the folder picker must not wait for that.
     """
     import fnmatch
     key = (str(run_dir), h5_glob)
@@ -740,6 +749,8 @@ def list_h5(run_dir: Path, h5_glob: str = "data.raw.h5",
     base_depth = root.rstrip(os.sep).count(os.sep)
     found: list[Path] = []
     for cur, dirs, files in os.walk(root):
+        if deadline is not None and time.time() > deadline:
+            raise ListingTimeout(root)
         if cur.rstrip(os.sep).count(os.sep) - base_depth >= MAX_RECORDING_DEPTH:
             dirs[:] = []
         else:
