@@ -177,8 +177,13 @@ def _record_event(kind: str, payload: dict) -> None:
     if kind == "date_finished" and payload.get("folder"):
         # A date the watcher picked up by itself; batches report through
         # their own hook. Never on the job's thread: a report takes a while.
-        threading.Thread(target=_date_handoff, args=(payload["folder"],),
-                         name="mea-date-report", daemon=True).start()
+        # Called on the job's thread: report with the settings it ran with.
+        w = _watcher
+        if w is not None:
+            target, args = w.with_cfg, (w.cfg, _date_handoff, payload["folder"])
+        else:
+            target, args = _date_handoff, (payload["folder"],)
+        threading.Thread(target=target, args=args, name="mea-date-report", daemon=True).start()
 
 
 def load_job_config() -> JobConfig:
@@ -415,18 +420,13 @@ def api_get_config():
 @app.post("/api/config")
 def api_set_config(payload: ConfigPayload, request: Request):
     watcher = get_watcher()
-    if watcher.is_running:
-        raise HTTPException(409, "Stop the watcher before changing configuration.")
-    # Saving replaces the watcher. Jobs still in flight belong to the old one:
-    # the new one would mark them interrupted while they are in fact running,
-    # and the same folder could then be started a second time on top of them.
-    # The settings page is already locked while analyses run; this holds the
-    # same line for anything else that calls the API.
+    # Saving while someone else's dates are in line or running, or while the
+    # watcher is watching, must not disturb them. Then the settings are taken
+    # in place (Watcher.apply_config): those dates keep the settings they were
+    # added with. Only when nothing is busy is the watcher replaced, as before.
     busy = sorted({e.get("run") or k for k, e in watcher.state.all().items()
                    if e.get("status") in ("dispatched", "queued", "running")})
-    if busy:
-        raise HTTPException(409, "Settings cannot be changed while analyses are running "
-                                 f"({', '.join(busy)}). Wait for them to finish, or stop them first.")
+    in_place = bool(busy) or watcher.is_running
 
     opt_errors = validate_options(payload.driver_options)
     if opt_errors:
@@ -483,6 +483,13 @@ def api_set_config(payload: ConfigPayload, request: Request):
     errors = cfg.validate()
     if errors:
         raise HTTPException(400, {"errors": errors})
+    if busy:
+        changed = [f for f in Watcher.SHARED_SETTINGS
+                   if getattr(cfg, f) != getattr(watcher.cfg, f)]
+        if changed:
+            raise HTTPException(409, "How many analyses run at once, and where they run, can only be "
+                                     "changed when nothing is in line or running "
+                                     f"({', '.join(busy)}). Everything else can be saved now.")
 
     global _watcher
     with _watcher_lock:
@@ -491,19 +498,24 @@ def api_set_config(payload: ConfigPayload, request: Request):
         if _watcher is not None:
             cfg.watch_dirs = [dict(e) for e in _watcher.cfg.watch_dirs]
         cfg.save(CONFIG_PATH)
-        # Stop the old one first. Replacing the reference does not stop its
-        # scan loop: that thread keeps walking the watch directory and keeps
-        # its own StateStore, so the process ends up with two watchers writing
-        # the same state file. Saving config from the UI is the ordinary way to
-        # reach this line, which made it the ordinary way to get two.
-        #
-        # stop() ends the scan loop but deliberately leaves running jobs alone
-        # — a Kilosort run mid-flight should survive a settings change.
-        old, _watcher = _watcher, None
-        if old is not None and old.is_running:
-            LOG.info("Configuration changed — stopping the previous watcher")
-            old.stop()
-        _watcher = Watcher(cfg, on_event=_record_event)
+        if in_place:
+            get_watcher_unlocked().apply_config(cfg)
+            LOG.info("Settings saved while %s; dates already added keep their settings",
+                     "analyses run" if busy else "watching")
+        else:
+            # Stop the old one first. Replacing the reference does not stop its
+            # scan loop: that thread keeps walking the watch directory and keeps
+            # its own StateStore, so the process ends up with two watchers writing
+            # the same state file. Saving config from the UI is the ordinary way to
+            # reach this line, which made it the ordinary way to get two.
+            #
+            # stop() ends the scan loop but deliberately leaves running jobs alone
+            # — a Kilosort run mid-flight should survive a settings change.
+            old, _watcher = _watcher, None
+            if old is not None and old.is_running:
+                LOG.info("Configuration changed — stopping the previous watcher")
+                old.stop()
+            _watcher = Watcher(cfg, on_event=_record_event)
 
     # "detected" is only ever produced by a dry run, and it counts as claimed —
     # so a run marked that way would never be analyzed for real. Clear those

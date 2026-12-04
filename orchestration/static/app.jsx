@@ -795,7 +795,7 @@ const LAB_NODES=[
    mea_repo:"/mnt/harddrive-2/mea-bench/MEA-Analysis",nas:"/mnt/ben-shalom_nas"},
 ];
 
-function ClusterSettings({cfg,setT,locked,toast,sorting}){
+function ClusterSettings({cfg,setT,shared,toast,sorting}){
   const [chk,setChk]=useState(null);
   const on=cfg.executor==="slurm";
   const nodes=cfg.slurm_nodes||[];
@@ -804,7 +804,7 @@ function ClusterSettings({cfg,setT,locked,toast,sorting}){
     try{setChk(await api("/api/cluster/check",{method:"POST",body:JSON.stringify({slurm_nodes:nodes,slurm_nas_here:cfg.slurm_nas_here||""})}));}
     catch(e){setChk({ok:false,server:[{what:"Check",ok:false,say:e.message}],nodes:[]});}};
   const num=(k,label,hint,min,max,step=1)=><div className="f"><label className="f-l" htmlFor={"cl-"+k}>{label}</label>
-    <input id={"cl-"+k} className="inp tnum" type="number" min={min} max={max} step={step} value={cfg[k]??""} disabled={locked}
+    <input id={"cl-"+k} className="inp tnum" type="number" min={min} max={max} step={step} value={cfg[k]??""} disabled={shared&&k==="slurm_max_jobs"}
            onChange={e=>setT(k,e.target.value===""?"":Number(e.target.value))}/>{hint&&<span className="hint-s">{hint}</span>}</div>;
   const Steps=({steps})=><ul className="hsteps">{steps.map((x,i)=>
     <li key={i} className={x.ok?"ok":"bad"}><span className="hs-i">{x.ok?<Check s={15}/>:<Alert s={15}/>}</span>
@@ -818,7 +818,7 @@ function ClusterSettings({cfg,setT,locked,toast,sorting}){
         <div className="seg" role="radiogroup" aria-label="Where analyses run" style={{marginBottom:on?14:0}}>
           {[["local","This computer"],["slurm","The lab cluster"]].map(([v,l])=>
             <label key={v} className={"seg-o"+((cfg.executor||"local")===v?" on":"")}>
-              <input type="radio" name="executor" value={v} checked={(cfg.executor||"local")===v} disabled={locked||(v==="slurm"&&!cfg.cluster_ready&&!on)}
+              <input type="radio" name="executor" value={v} checked={(cfg.executor||"local")===v} disabled={shared||(v==="slurm"&&!cfg.cluster_ready&&!on)}
                      onChange={()=>setT("executor",v)}/>{l}</label>)}
         </div>
         {!cfg.cluster_ready&&!on&&<div className="hint-s" style={{marginTop:8}}>The cluster client ({cfg.slurm_client}) is not installed on this computer.</div>}
@@ -830,19 +830,19 @@ function ClusterSettings({cfg,setT,locked,toast,sorting}){
           <div className="ledger" style={{marginBottom:10}}>
             {nodes.length===0&&<div className="empty"><div className="empty-t">No computers listed</div></div>}
             {nodes.map((n,i)=><div key={i} className="cl-node">
-              <input aria-label="Computer" className="inp mono" placeholder="computer name" value={n.node||""} disabled={locked} onChange={e=>setNode(i,"node",e.target.value)}/>
-              <input aria-label="Analysis Python" className="inp mono" placeholder="…/MEA-Analysis/.venv/bin/python3" value={n.python||""} disabled={locked} onChange={e=>setNode(i,"python",e.target.value)}/>
-              <input aria-label="MEA-Analysis folder" className="inp mono" placeholder="…/MEA-Analysis" value={n.mea_repo||""} disabled={locked} onChange={e=>setNode(i,"mea_repo",e.target.value)}/>
-              <input aria-label="NAS on it" className="inp mono" placeholder="/mnt/benshalom-nas" value={n.nas||""} disabled={locked} onChange={e=>setNode(i,"nas",e.target.value)}/>
-              <button className="btn ghost sm" aria-label={`Remove ${n.node||"computer"}`} disabled={locked} onClick={()=>setT("slurm_nodes",nodes.filter((_,j)=>j!==i))}><X s={13}/></button>
+              <input aria-label="Computer" className="inp mono" placeholder="computer name" value={n.node||""} onChange={e=>setNode(i,"node",e.target.value)}/>
+              <input aria-label="Analysis Python" className="inp mono" placeholder="…/MEA-Analysis/.venv/bin/python3" value={n.python||""} onChange={e=>setNode(i,"python",e.target.value)}/>
+              <input aria-label="MEA-Analysis folder" className="inp mono" placeholder="…/MEA-Analysis" value={n.mea_repo||""} onChange={e=>setNode(i,"mea_repo",e.target.value)}/>
+              <input aria-label="NAS on it" className="inp mono" placeholder="/mnt/benshalom-nas" value={n.nas||""} onChange={e=>setNode(i,"nas",e.target.value)}/>
+              <button className="btn ghost sm" aria-label={`Remove ${n.node||"computer"}`} onClick={()=>setT("slurm_nodes",nodes.filter((_,j)=>j!==i))}><X s={13}/></button>
             </div>)}
           </div>
           <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:16}}>
-            <button className="btn sm" disabled={locked} onClick={()=>setT("slurm_nodes",[...nodes,{node:"",python:"",mea_repo:"",nas:""}])}>Add a computer</button>
-            {nodes.length===0&&<button className="btn sm" disabled={locked} onClick={()=>setT("slurm_nodes",LAB_NODES)}>Use the lab’s three computers</button>}
+            <button className="btn sm" onClick={()=>setT("slurm_nodes",[...nodes,{node:"",python:"",mea_repo:"",nas:""}])}>Add a computer</button>
+            {nodes.length===0&&<button className="btn sm" onClick={()=>setT("slurm_nodes",LAB_NODES)}>Use the lab’s three computers</button>}
           </div>
           <div className="f"><label className="f-l" htmlFor="cl-nas">The NAS on this computer</label>
-            <input id="cl-nas" className="inp mono" placeholder="/mnt/benshalom-nas" value={cfg.slurm_nas_here||""} disabled={locked} onChange={e=>setT("slurm_nas_here",e.target.value)}/>
+            <input id="cl-nas" className="inp mono" placeholder="/mnt/benshalom-nas" value={cfg.slurm_nas_here||""} onChange={e=>setT("slurm_nas_here",e.target.value)}/>
             <span className="hint-s">Dates must be on the NAS for the cluster’s computers to read them.</span></div>
           <div className="row2">
             {num("slurm_cpus","CPUs per date","1 to 24.",1,24)}
@@ -851,7 +851,7 @@ function ClusterSettings({cfg,setT,locked,toast,sorting}){
             {num("slurm_max_jobs","Dates sent to the cluster at once","The rest wait in line here, where they can still be held.",1,30)}
           </div>
           {sorting&&<div className="f"><label className="f-l" htmlFor="cl-gpu">Spike sorting runs on</label>
-            <select id="cl-gpu" className="sel" value={cfg.slurm_gpu_node||""} disabled={locked} onChange={e=>setT("slurm_gpu_node",e.target.value)}>
+            <select id="cl-gpu" className="sel" value={cfg.slurm_gpu_node||""} onChange={e=>setT("slurm_gpu_node",e.target.value)}>
               <option value="">Any computer with a free graphics card</option>
               {nodes.filter(n=>n.node).map(n=><option key={n.node} value={n.node}>{n.node}</option>)}</select>
             <span className="hint-s">Pick the one with the most graphics memory for large recordings (labtower1: 32 GB; the others: 12 GB).</span></div>}
@@ -892,7 +892,7 @@ function Field({spec,value,onChange}){
            onChange={e=>set(e.target.value===""?null:(num?Number(e.target.value):e.target.value))}/>{H}</div>;
 }
 
-function Settings({cfg,setCfg,schema,locked,onSave,busy,toast,ask,user,projects,watching,onProjects}){
+function Settings({cfg,setCfg,schema,shared,onSave,busy,toast,ask,user,projects,watching,onProjects}){
   const [br,setBr]=useState(null);
   const [q,setQ]=useState("");
   const [openG,setOpenG]=useState({});
@@ -909,9 +909,10 @@ function Settings({cfg,setCfg,schema,locked,onSave,busy,toast,ask,user,projects,
     catch(e){toast("Test failed",e.message,"error");}};
 
   return (<div className="rise">
-    {locked&&<div style={{marginBottom:18}}><Callout kind="amber" icon={<Alert s={17}/>}>
-      <b>Settings are locked while analyses are running.</b> Changing them now could disturb the running work.
-      They unlock as soon as the current analyses finish.</Callout></div>}
+    {shared&&<div style={{marginBottom:18}}><Callout kind="blue" icon={<Info s={17}/>}>
+      <b>Analyses are running.</b> You can still change and save settings: dates already in line or running keep
+      the settings they were added with, and yours apply to the dates added after you save. Only how many analyses
+      run at once, and where they run, wait until nothing is in line or running.</Callout></div>}
 
     <WatchedProjects projects={projects} user={user} toast={toast} ask={ask} onChange={onProjects} watching={watching}/>
 
@@ -919,12 +920,12 @@ function Settings({cfg,setCfg,schema,locked,onSave,busy,toast,ask,user,projects,
       <div className="sec-h"><div className="sec-t">Where results go</div></div>
       <div className="card"><div className="card-b">
         <div className="f" style={{marginBottom:0}}><label className="f-l" htmlFor="out">Results go to</label>
-          <div className="f-row"><input id="out" className="inp mono" value={cfg.driver_options.output_dir??""} disabled={locked}
+          <div className="f-row"><input id="out" className="inp mono" value={cfg.driver_options.output_dir??""}
                  onChange={e=>setO("output_dir",e.target.value||null)}/>
-            <button className="btn" disabled={locked} onClick={()=>setBr(br==="out"?null:"out")}><Folder s={15}/> Choose</button></div>
+            <button className="btn" onClick={()=>setBr(br==="out"?null:"out")}><Folder s={15}/> Choose</button></div>
           <span className="hint-s">Each project gets its own folder here, with its results, scans, logs and reports.
             {cfg.env?.suggested_output&&cfg.driver_options.output_dir!==cfg.env.suggested_output&&<> The lab's results folder is <span className="mono">{cfg.env.suggested_output}</span>{" "}
-              <button className="btn ghost sm" disabled={locked} onClick={()=>setO("output_dir",cfg.env.suggested_output)}>Use it</button></>}</span>
+              <button className="btn ghost sm" onClick={()=>setO("output_dir",cfg.env.suggested_output)}>Use it</button></>}</span>
           {br==="out"&&<Browser initial={cfg.driver_options.output_dir||""} onClose={()=>setBr(null)} onPick={p=>setO("output_dir",p)}/>}
         </div>
       </div></div>
@@ -933,26 +934,26 @@ function Settings({cfg,setCfg,schema,locked,onSave,busy,toast,ask,user,projects,
     <div className="sec">
       <div className="sec-h"><div className="sec-t">What to analyse</div></div>
       <div className="card"><div className="card-b">
-        <Switch id="net" checked={cfg.run_network} disabled={locked} onChange={v=>setT("run_network",v)}
+        <Switch id="net" checked={cfg.run_network} onChange={v=>setT("run_network",v)}
                 label="Network analysis" hint="Spikes and network bursts from each well's network recording."/>
-        <Switch id="sort" checked={sorting} disabled={locked||!cfg.run_network} onChange={v=>setO("skip_spikesorting",!v)}
+        <Switch id="sort" checked={sorting} disabled={!cfg.run_network} onChange={v=>setO("skip_spikesorting",!v)}
                 label="Spike sorting (slow — about an hour per well)"
                 hint={sorting?"On: separates individual neurons with the graphics card. Much slower.":
                   "Off (recommended): counts spikes on each electrode. A few minutes per well, no graphics card needed."}/>
-        <Switch id="nwb" checked={!!cfg.nwb_convert} disabled={locked||!cfg.run_network} onChange={v=>setT("nwb_convert",v)}
+        <Switch id="nwb" checked={!!cfg.nwb_convert} disabled={!cfg.run_network} onChange={v=>setT("nwb_convert",v)}
                 label="Convert to NWB first (for sharing on DANDI)"
                 hint={cfg.nwb_convert?"On: each well is saved as an NWB file in the results folder, and the analysis reads it from there. Conversion adds a few seconds per well and about one more copy of the data on disk.":
                   "Off: the analysis reads the original recordings directly. Turn on to also keep a standard NWB copy of every well."}/>
-        <Switch id="act" checked={cfg.run_activity} disabled={locked} onChange={v=>setT("run_activity",v)}
+        <Switch id="act" checked={cfg.run_activity} onChange={v=>setT("run_activity",v)}
                 label="Activity scan" hint="Whole-chip activity maps and quality checks. Takes seconds."/>
-        <Switch id="stg" checked={!!cfg.stage_locally} disabled={locked} onChange={v=>setT("stage_locally",v)}
+        <Switch id="stg" checked={!!cfg.stage_locally} onChange={v=>setT("stage_locally",v)}
                 label="Use the fast local disk while working"
                 hint="Keeps big temporary files on the computer's fast disk and deletes them afterwards. Several times faster."/>
-        {cfg.stage_locally&&<Switch id="cln" checked={!!cfg.driver_options.clean_up} disabled={locked} onChange={v=>setO("clean_up",v)}
+        {cfg.stage_locally&&<Switch id="cln" checked={!!cfg.driver_options.clean_up} onChange={v=>setO("clean_up",v)}
                 label="Delete each well's working files as soon as it finishes"
                 hint={cfg.driver_options.clean_up?"On (recommended): only one well's working files, up to about 150 GB, are on the fast disk at a time.":
                   "Off: every well's working files stay until the whole date has finished. A big date can need several TB, the fast disk can fill up, and the remaining wells then fail."}/>}
-        {cfg.stage_locally&&<Switch id="cpy" checked={!!cfg.copy_input_first} disabled={locked||cfg.nwb_convert} onChange={v=>setT("copy_input_first",v)}
+        {cfg.stage_locally&&<Switch id="cpy" checked={!!cfg.copy_input_first} disabled={cfg.nwb_convert} onChange={v=>setT("copy_input_first",v)}
                 label="Copy the recordings to the fast disk first"
                 hint={cfg.nwb_convert?"Not used while NWB conversion is on.":cfg.copy_input_first?
                   "On: each date's recordings are copied to the fast disk in one go, analysed there, and the copies deleted afterwards. The originals are only read. Needs room for the date's recordings.":
@@ -960,40 +961,40 @@ function Settings({cfg,setCfg,schema,locked,onSave,busy,toast,ask,user,projects,
       </div></div>
     </div>
 
-    <ClusterSettings cfg={cfg} setT={setT} locked={locked} toast={toast} sorting={sorting&&cfg.run_network}/>
+    <ClusterSettings cfg={cfg} setT={setT} shared={shared} toast={toast} sorting={sorting&&cfg.run_network}/>
 
     <details className="adv">
       <summary><span className="chev"><Chev s={14}/></span>Advanced settings — for whoever maintains the pipeline</summary>
       <div className="card" style={{marginTop:8}}><div className="card-b">
         <div className="row2">
           <div className="f"><label className="f-l">Confirm a copy has finished after (seconds)</label>
-            <input className="inp tnum" type="number" min="1" value={cfg.settle_seconds} disabled={locked} onChange={e=>setT("settle_seconds",e.target.value)}/></div>
+            <input className="inp tnum" type="number" min="1" value={cfg.settle_seconds} onChange={e=>setT("settle_seconds",e.target.value)}/></div>
           <div className="f"><label className="f-l">Check for new recordings every (seconds)</label>
-            <input className="inp tnum" type="number" min="1" value={cfg.poll_seconds} disabled={locked} onChange={e=>setT("poll_seconds",e.target.value)}/></div>
+            <input className="inp tnum" type="number" min="1" value={cfg.poll_seconds} onChange={e=>setT("poll_seconds",e.target.value)}/></div>
           <div className="f"><label className="f-l">Network analyses at once</label>
-            <input className="inp tnum" type="number" min="1" max="8" value={cfg.max_concurrent_network??1} disabled={locked} onChange={e=>setT("max_concurrent_network",e.target.value)}/></div>
+            <input className="inp tnum" type="number" min="1" max="8" value={cfg.max_concurrent_network??1} disabled={shared} title={shared?"Can be changed when nothing is in line or running":undefined} onChange={e=>setT("max_concurrent_network",e.target.value)}/></div>
           <div className="f"><label className="f-l">Activity scans at once</label>
-            <input className="inp tnum" type="number" min="1" max="16" value={cfg.max_concurrent_activity??2} disabled={locked} onChange={e=>setT("max_concurrent_activity",e.target.value)}/></div>
+            <input className="inp tnum" type="number" min="1" max="16" value={cfg.max_concurrent_activity??2} disabled={shared} title={shared?"Can be changed when nothing is in line or running":undefined} onChange={e=>setT("max_concurrent_activity",e.target.value)}/></div>
           <div className="f"><label className="f-l">Fast-disk folder</label>
-            <input className="inp mono" value={cfg.scratch_dir||""} disabled={locked} onChange={e=>setT("scratch_dir",e.target.value)}/></div>
+            <input className="inp mono" value={cfg.scratch_dir||""} onChange={e=>setT("scratch_dir",e.target.value)}/></div>
           <div className="f"><label className="f-l">NWB compression</label>
-            <select className="sel" value={cfg.nwb_compression||"gzip"} disabled={locked} onChange={e=>setT("nwb_compression",e.target.value)}>
+            <select className="sel" value={cfg.nwb_compression||"gzip"} onChange={e=>setT("nwb_compression",e.target.value)}>
               <option value="gzip">Standard (gzip) — any reader and DANDI can open it</option>
               <option value="maxwell">MaxWell's own — smaller, needs MaxWell's plugin to read</option>
             </select></div>
           <div className="f"><label className="f-l">Always keep this much free on it (GB)</label>
-            <input className="inp tnum" type="number" min="0" value={cfg.stage_min_free_gb??200} disabled={locked} onChange={e=>setT("stage_min_free_gb",e.target.value)}/></div>
+            <input className="inp tnum" type="number" min="0" value={cfg.stage_min_free_gb??200} onChange={e=>setT("stage_min_free_gb",e.target.value)}/></div>
         </div>
-        <Switch id="mk" checked={cfg.require_finished_marker} disabled={locked} onChange={v=>setT("require_finished_marker",v)}
+        <Switch id="mk" checked={cfg.require_finished_marker} onChange={v=>setT("require_finished_marker",v)}
                 label="Wait for MaxWell's 'finished' mark" hint="Also require the recording software to have marked the recording complete."/>
-        <Switch id="ex" checked={cfg.skip_settle_for_existing} disabled={locked} onChange={v=>setT("skip_settle_for_existing",v)}
+        <Switch id="ex" checked={cfg.skip_settle_for_existing} onChange={v=>setT("skip_settle_for_existing",v)}
                 label="Folders already here are ready" hint="Skip the copy check for folders present when watching starts."/>
-        <Switch id="dry" checked={cfg.dry_run} disabled={locked} onChange={v=>setT("dry_run",v)}
+        <Switch id="dry" checked={cfg.dry_run} onChange={v=>setT("dry_run",v)}
                 label="Test mode" hint="Find recordings and show what would run, without running anything."/>
-        <Switch id="lio" checked={cfg.logs_in_output!==false} disabled={locked} onChange={v=>setT("logs_in_output",v)}
+        <Switch id="lio" checked={cfg.logs_in_output!==false} onChange={v=>setT("logs_in_output",v)}
                 label="Keep logs beside the results"/>
         <div className="f" style={{marginTop:12}}><label className="f-l">Pipeline Python</label>
-          <div className="f-row"><input className="inp mono" placeholder="(detected automatically)" value={cfg.driver_python??""} disabled={locked}
+          <div className="f-row"><input className="inp mono" placeholder="(detected automatically)" value={cfg.driver_python??""}
                  onChange={e=>setT("driver_python",e.target.value)}/><button className="btn" onClick={testPy}>Test</button></div>
           {py&&<Callout kind={py.ok?"green":"red"} icon={py.ok?<Check s={17}/>:<Alert s={17}/>}>
             <span className="mono">{py.python}</span> — {py.ok?"has everything the pipeline needs.":`missing ${(py.missing||[]).join(", ")||py.error}.`}</Callout>}
@@ -1007,7 +1008,7 @@ function Settings({cfg,setCfg,schema,locked,onSave,busy,toast,ask,user,projects,
             <button className="grp-h" aria-expanded={o} onClick={()=>setOpenG(x=>({...x,[g.group]:!x[g.group]}))}>
               <span style={{display:"inline-flex",transform:o?"rotate(90deg)":"none",transition:"transform .2s"}}><Chev s={13}/></span>
               {g.group}<span className="hint-s" style={{marginLeft:"auto"}}>{g.fields.length}</span></button>
-            {o&&<div className="grp-b">{g.fields.map(f=><Field key={f.key} spec={f} value={cfg.driver_options[f.key]} onChange={locked?()=>{}:setO}/>)}</div>}
+            {o&&<div className="grp-b">{g.fields.map(f=><Field key={f.key} spec={f} value={cfg.driver_options[f.key]} onChange={setO}/>)}</div>}
           </div>);})}
         <div style={{marginTop:16}}><button className="btn" onClick={doPreview}><Lines s={14}/> Show the exact command</button></div>
         {preview&&(preview.commands||[]).map(c=><div key={c.job} style={{marginTop:10}}>
@@ -1017,7 +1018,7 @@ function Settings({cfg,setCfg,schema,locked,onSave,busy,toast,ask,user,projects,
 
     <div className="sticky" style={{background:"var(--sheet)",color:"var(--ink)",border:"1px solid var(--rule-2)"}}>
       <div style={{flex:1}} className="hint">Changes apply to analyses started after you save.</div>
-      <button className="btn ink" disabled={locked||busy} onClick={()=>onSave()}>{busy?<span className="spin"/>:<Check s={14}/>} Save settings</button>
+      <button className="btn ink" disabled={busy} onClick={()=>onSave()}>{busy?<span className="spin"/>:<Check s={14}/>} Save settings</button>
     </div>
   </div>);
 }
@@ -1634,7 +1635,7 @@ function App({user,onSignOut}){
       </>}
       {!runId&&tab==="add"&&<AddRecordings projects={projects} toast={toast} ask={ask} onQueued={()=>{refresh(true);setTab("progress");}}/>}
       {!runId&&tab==="reports"&&<AiReport cfg={cfg} reports={reports} toast={toast}/>}
-      {!runId&&tab==="settings"&&<Settings cfg={cfg} setCfg={setCfg} schema={schema} locked={active>0} onSave={save} busy={busy} toast={toast}
+      {!runId&&tab==="settings"&&<Settings cfg={cfg} setCfg={setCfg} schema={schema} shared={active>0||inLine} onSave={save} busy={busy} toast={toast}
                                             ask={ask} user={user} projects={projects} watching={watching} onProjects={()=>refresh(true)}/>}
 
       <div className="foot"><span>Orchestration-MEA</span><span>·</span><span>recordings are only ever read, never changed</span></div>

@@ -43,6 +43,7 @@ Usage
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import uuid
@@ -948,8 +949,16 @@ def cannot_write(folder: str | Path) -> Optional[str]:
 class Watcher:
     """Polls the watch directory and dispatches completed runs to the pipeline."""
 
+    # How the computer is shared between everyone's analyses: how many run at
+    # once, and where. The slots are sized from these when the watcher starts,
+    # so they can only change while nothing is in line or running.
+    SHARED_SETTINGS = ("max_concurrent_network", "max_concurrent_activity",
+                       "executor", "slurm_max_jobs")
+
     def __init__(self, cfg: JobConfig, on_event: Optional[Callable[[str, dict], None]] = None,
                  reconcile: bool = True):
+        # A job's own copy of the settings, on the threads working for it.
+        self._job_cfg = threading.local()
         self.cfg = cfg
         self.work_dir = Path(cfg.work_dir)
         self.work_dir.mkdir(parents=True, exist_ok=True)
@@ -992,13 +1001,7 @@ class Watcher:
 
         # One semaphore per analysis type. Acquired inside the worker thread, so
         # a queued job holds no resources while it waits.
-        self._slots = {
-            # On the cluster, Slurm decides where; this caps how many dates
-            # are handed to it at once.
-            JOB_NETWORK: threading.Semaphore(max(1, cfg.slurm_max_jobs if cfg.on_cluster(JOB_NETWORK)
-                                                 else cfg.max_concurrent_network)),
-            JOB_ACTIVITY: threading.Semaphore(max(1, cfg.max_concurrent_activity)),
-        }
+        self._slots = self._make_slots(cfg)
         # The order jobs take a free slot in: first come, first served, across
         # every watched project. A semaphore on its own mostly keeps that
         # order but does not promise it (a job arriving just as a slot frees
@@ -1060,6 +1063,55 @@ class Watcher:
         self._life_lock = threading.RLock()
         if reconcile and getattr(self, "_to_adopt", None):
             self._adopt_cluster_jobs(self._to_adopt)
+
+    @property
+    def cfg(self) -> JobConfig:
+        """The settings in force. On a job's thread, the copy taken when its
+        date was added: someone saving other settings meanwhile changes what
+        later dates do, never a date already in line or running."""
+        return getattr(self._job_cfg, "cfg", None) or self._cfg
+
+    @cfg.setter
+    def cfg(self, value: JobConfig) -> None:
+        self._cfg = value
+
+    def with_cfg(self, cfg: Optional[JobConfig], fn: Callable, *args):
+        """Call ``fn`` with ``cfg`` as this thread's settings."""
+        self._job_cfg.cfg = cfg
+        try:
+            return fn(*args)
+        finally:
+            self._job_cfg.cfg = None
+
+    @staticmethod
+    def _make_slots(cfg: JobConfig) -> dict[str, threading.Semaphore]:
+        return {
+            # On the cluster, Slurm decides where; this caps how many dates
+            # are handed to it at once.
+            JOB_NETWORK: threading.Semaphore(max(1, cfg.slurm_max_jobs if cfg.on_cluster(JOB_NETWORK)
+                                                 else cfg.max_concurrent_network)),
+            JOB_ACTIVITY: threading.Semaphore(max(1, cfg.max_concurrent_activity)),
+        }
+
+    def apply_config(self, cfg: JobConfig) -> None:
+        """Take new settings without stopping anything.
+
+        Dates already in line or running keep the settings they were added
+        with; the scan loop and dates added from now on use these. The caller
+        refuses a change to SHARED_SETTINGS while anything is in line or
+        running, so the slots can be sized again here when they change.
+        """
+        with self._life_lock:
+            resize = any(getattr(cfg, f) != getattr(self._cfg, f) for f in self.SHARED_SETTINGS)
+            self._cfg = cfg
+            if resize:
+                self._slots = self._make_slots(cfg)
+            # Worked out from the old settings: which analyses a folder
+            # offers, the folders found, whether the pipeline can run.
+            self._jobs_cache.clear()
+            with self._cand_lock:
+                self._cand_cache = None
+            self._preflight = None
 
     def _settings_snapshot(self, folder: Optional[str] = None) -> dict:
         """What a run is launched with — stored with each run in the history.
@@ -1898,6 +1950,8 @@ class Watcher:
                  user: Optional[dict] = None, priority: bool = False) -> None:
         """Start one analysis of one folder. `user` started it by hand; a
         date the scan loop found is started by whoever is watching."""
+        # The settings this date runs with, whatever is saved after this.
+        own_cfg = copy.deepcopy(self.cfg)
         key = self.state_key(run_dir.resolve(), job)
         label = JOB_LABELS.get(job, job)
         who = self._who(user or self._project_owner(run_dir) or self.watch_owner)
@@ -1954,7 +2008,7 @@ class Watcher:
         # gets round to it.
         self._join_line(job, key)
         threading.Thread(
-            target=self._run_job, args=(run_dir, job, key, cmd, log_path),
+            target=self.with_cfg, args=(own_cfg, self._run_job, run_dir, job, key, cmd, log_path),
             name=f"mea-{job}-{run_dir.name}", daemon=True,
         ).start()
 
@@ -3667,6 +3721,7 @@ class Watcher:
                     "created_at": _now(),
                     "finished": False,
                     "on_complete": on_complete or self.on_batch_done,
+                    "cfg": copy.deepcopy(self.cfg),
                 }
             LOG.info("Queued %d job(s) as %s: %s", len(queued), batch_id,
                      ", ".join(sorted({q["name"] for q in queued})))
@@ -3697,7 +3752,7 @@ class Watcher:
             if hook:
                 # Never let a reporting failure look like an analysis failure.
                 try:
-                    threading.Thread(target=hook, args=(batch,),
+                    threading.Thread(target=self.with_cfg, args=(batch.get("cfg"), hook, batch),
                                      name=f"mea-{batch['id']}-report",
                                      daemon=True).start()
                 except Exception:  # noqa: BLE001
@@ -3734,7 +3789,7 @@ class Watcher:
     def batches(self) -> list[dict]:
         with self._batch_lock:
             return [{k: (sorted(v) if isinstance(v, set) else v)
-                     for k, v in b.items() if k != "on_complete"}
+                     for k, v in b.items() if k not in ("on_complete", "cfg")}
                     for b in self._batches.values()]
 
     # -- status for the UI --------------------------------------------------- #
