@@ -1985,13 +1985,24 @@ class Watcher:
         return {"started_by": user.get("name"), "started_by_email": user.get("email")}
 
     def dispatch(self, run_dir: Path, job: str = JOB_NETWORK, detail: str = "",
-                 user: Optional[dict] = None, priority: bool = False) -> None:
+                 user: Optional[dict] = None, priority: bool = False,
+                 redo: bool = False) -> None:
         """Start one analysis of one folder. `user` started it by hand; a
-        date the scan loop found is started by whoever is watching."""
+        date the scan loop found is started by whoever is watching. `redo`:
+        every well from the beginning, not only the ones not finished yet."""
         # The settings this date runs with, whatever is saved after this.
         own_cfg = copy.deepcopy(self.cfg)
         key = self.state_key(run_dir.resolve(), job)
         label = JOB_LABELS.get(job, job)
+        # A redo cut short by a restart or a hold is still a redo when it is
+        # picked up again; otherwise its finished wells would be kept.
+        prev = self.state.get(key)
+        redo = job == JOB_NETWORK and (redo or bool(
+            prev.get("redo") and prev.get("status") in ("interrupted", "held")))
+        if redo:
+            # The pipeline's own --force-restart, for this date only.
+            # well_gate.py stands aside for it.
+            own_cfg.driver_options = {**own_cfg.driver_options, "force_restart": True}
         who = self._who(user or self._project_owner(run_dir) or self.watch_owner)
 
         # Do not spend a dispatch on an interpreter that cannot import the
@@ -2010,12 +2021,14 @@ class Watcher:
                 self.on_event("failed", {"run": run_dir.name, "job": job, "error": msg})
                 self._ended_early(key)
                 return
-        cmd = self.build_command(run_dir, job)
+        cmd = (self.with_cfg(own_cfg, self.build_command, run_dir, job) if redo
+               else self.build_command(run_dir, job))
         printable = " ".join(shlex.quote(c) for c in cmd)
         LOG.info("Dispatching %s [%s]:\n    %s", run_dir.name, label, printable)
 
         common = {"job": job, "job_label": label, "run": run_dir.name,
                   "command": printable, "detail": detail, "priority": bool(priority),
+                  "redo": redo,
                   "output_dir": self.cfg.result_dir_for(run_dir, job), **who}
         with self._line_cv:
             if priority:
@@ -3724,7 +3737,8 @@ class Watcher:
 
     def queue_folders(self, paths: list[str], rerun: bool = False,
                       on_complete: Optional[Callable[[dict], None]] = None,
-                      user: Optional[dict] = None, priority: bool = False) -> dict:
+                      user: Optional[dict] = None, priority: bool = False,
+                      redo: bool = False) -> dict:
         """Queue folders for analysis, and track them as one batch.
 
         Folders already analysed are skipped unless `rerun` is asked for: a
@@ -3732,14 +3746,19 @@ class Watcher:
         rather than a side effect of selecting a folder twice. The skip says
         who analysed it and where the results are. A folder whose results have
         since been deleted counts as not analysed.
+
+        A rerun keeps the wells that already have results and analyses the
+        rest ("Finish the rest"); `redo` analyses every well again from the
+        beginning ("Redo every well").
         """
         self.place_report_instructions()
         with self._queue_lock:
-            return self._queue_folders(paths, rerun, on_complete, user, priority)
+            return self._queue_folders(paths, rerun, on_complete, user, priority, redo)
 
     def _queue_folders(self, paths: list[str], rerun: bool,
                        on_complete: Optional[Callable[[dict], None]],
-                       user: Optional[dict], priority: bool = False) -> dict:
+                       user: Optional[dict], priority: bool = False,
+                       redo: bool = False) -> dict:
         batch_id = f"batch-{int(time.time())}-{len(self._batches) + 1}"
         queued: list[dict] = []
         skipped: list[dict] = []
@@ -3798,7 +3817,10 @@ class Watcher:
                      ", ".join(sorted({q["name"] for q in queued})))
             for q in queued:
                 self.dispatch(Path(q["path"]), q["job"], user=user, priority=priority,
-                              detail="queued by hand" + (" as priority" if priority else ""))
+                              redo=redo and q["job"] == JOB_NETWORK,
+                              detail="queued by hand" + (" as priority" if priority else "")
+                              + (", every well from the beginning"
+                                 if redo and q["job"] == JOB_NETWORK else ""))
 
         return {"batch": batch_id if queued else None,
                 "queued": queued, "skipped": skipped}

@@ -149,6 +149,14 @@ function parseWellNotes(lines){
   }
   return notes;
 }
+// Wells in an empty recording are not started, so they have no checkpoint
+// row; without one they would be missing from the plates and the counts.
+function withEmptyWells(rows,notes){
+  const have=new Set((rows||[]).map(r=>`${r.chip_id}|${r.run_id}|${r.well}`));
+  const extra=Object.keys(notes).filter(k=>notes[k].empty&&!have.has(k)).map(k=>{
+    const [chip_id,run_id,well]=k.split("|");return{chip_id,run_id,well,status:"skipped"};});
+  return extra.length?[...(rows||[]),...extra]:rows;
+}
 // complete | silent | absent | nosignal | failed | running
 function wellClass(r,note,finished){
   if(r.status==="complete")return note?.silent?"silent":"complete";
@@ -1439,7 +1447,8 @@ function App({user,onSignOut}){
       const [d,lg]=await Promise.all([
         api(`/api/runs/checkpoints?path=${encodeURIComponent(folder)}`),
         logPath?api(`/api/runs/log?path=${encodeURIComponent(logPath)}&tail=1000000`).catch(()=>null):null]);
-      setWells(w=>({...w,[folder]:{...d,notes:lg?parseWellNotes(lg.lines||[]):{}}}));}
+      const notes=lg?parseWellNotes(lg.lines||[]):{};
+      setWells(w=>({...w,[folder]:{...d,wells:withEmptyWells(d.wells,notes),notes}}));}
     catch(e){setWells(w=>({...w,[folder]:{error:e.message}}));}
     finally{delete inFlight.current[folder];}
   },[]);
@@ -1584,11 +1593,17 @@ function App({user,onSignOut}){
     setLog(l);loadLog(l);};
   const onAgain=async f=>{
     const dt=prettyDate(f.date);
-    if(!(await ask({title:`Analyse ${dt.big} again?`,ok:"Analyse again",
-      body:"Its results will be computed again from the recordings and replaced. This can take a while."})))return;
+    const choice=await ask({title:`Analyse ${dt.big} again?`,ok:"Finish the rest",alt:"Redo every well",
+      body:"Finish the rest: wells that already have results keep them, and only the others are analysed. "
+        +"Use this after a date was stopped or had problems.\n\n"
+        +"Redo every well: every well is analysed again from the beginning and its results are replaced. "
+        +"Use this after changing the settings. It takes as long as the first time."});
+    if(!choice)return;
+    const redo=choice==="alt";
     run_(async()=>{for(const j of f.jobs)await api("/api/runs/reset",{method:"POST",body:JSON.stringify({path:j.path})});
-      await api("/api/queue",{method:"POST",body:JSON.stringify({folders:[f.folder],rerun:true})});},
-      "Added again",`${dt.big} will be analysed again.`);
+      await api("/api/queue",{method:"POST",body:JSON.stringify({folders:[f.folder],rerun:true,redo})});},
+      "Added again",redo?`Every well of ${dt.big} will be analysed again from the beginning.`
+        :`${dt.big}: the wells without results will be analysed.`);
   };
 
   const openLogPath=(path,title)=>{const l={path,title,lines:[]};setLog(l);loadLog(l);};

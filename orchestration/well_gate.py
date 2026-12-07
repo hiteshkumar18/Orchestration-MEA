@@ -9,12 +9,13 @@ here. Three cases are handled; everything else, and any error in here, runs
 the command unchanged:
 
 * Already analysed. With --skip-spikesorting a finished well's checkpoint
-  stays at "preprocessing complete", and --clean-up then empties its binary/
-  folder. Queue the date again (after a stop, say) and the pipeline resumes
-  from that empty folder and crashes ("local variable 'si_file' referenced
-  before assignment"), or with no binary/ at all preprocesses the well again
-  from the start. The results it already has are what a re-run wants: the
-  well is skipped and they are kept.
+  stays at "preprocessing complete", so the pipeline does not know it is
+  done. Queue the date again (after a stop, say) and it carries on from the
+  saved recording in binary/ and analyses the well again; with --clean-up
+  that folder is empty and it crashes instead ("local variable 'si_file'
+  referenced before assignment"). "Analyse again" → "Finish the rest" wants
+  the results it already has: the well is skipped and they are kept.
+  ("Redo every well" adds --force-restart, below.)
 * Nothing to carry on from. The same empty folder, but the well is not done
   for this run: it stopped before its results were written, or this run
   sorts spikes and the earlier one only detected them. It can only start
@@ -24,7 +25,9 @@ the command unchanged:
   Said plainly instead, and nothing is written.
 
 Asking for work to be redone (force restart, resume from a stage, re-analyse
-bursts, rerun analyzer) bypasses all of this, and MEA_WELL_GATE=0 turns it off.
+bursts, rerun analyzer) bypasses the first two; an empty recording is still
+not started, as asking again cannot put samples in it. MEA_WELL_GATE=0 turns
+all of it off.
 Each case prints one "MEA-BENCH wellNNN: ..." line into the driver log, which
 rundetail.py and Watcher.read_driver_verdict read.
 
@@ -87,20 +90,20 @@ def decide(args: list[str]) -> tuple[list[str], Optional[str], bool]:
     """(arguments to run with, line to print, whether to run at all)."""
     if not args or not args[0].endswith(ROUTINE) or len(args) < 2:
         return args, None, True
-    if os.environ.get("MEA_WELL_GATE", "1") == "0" or any(
-            a.split("=", 1)[0] in REDO for a in args):
+    if os.environ.get("MEA_WELL_GATE", "1") == "0":
         return args, None, True
     recording, well = args[1], _opt(args, "--well")
     rec = _opt(args, "--rec") or "rec0000"
+    if well:
+        size = is_empty(recording, rec, well)
+        if size is not None:
+            return args, (f"{MARK} {well}: empty recording — {Path(recording).parent.name} "
+                          f"holds no samples ({size / 1024:.0f} KB file), so there is nothing "
+                          "to analyse. It was probably stopped right after it started."), False
     out = _opt(args, "--output-dir")
-    if not well or not out or _opt(args, "--output-subdir-after-well"):
+    if (not well or not out or _opt(args, "--output-subdir-after-well")
+            or any(a.split("=", 1)[0] in REDO for a in args)):
         return args, None, True
-
-    size = is_empty(recording, rec, well)
-    if size is not None:
-        return args, (f"{MARK} {well}: empty recording — {Path(recording).parent.name} holds "
-                      f"no samples ({size / 1024:.0f} KB file), so there is nothing to "
-                      "analyse. It was probably stopped right after it started."), False
 
     d = well_dir(recording, well, out)
     if d is None:
@@ -112,15 +115,16 @@ def decide(args: list[str]) -> tuple[list[str], Optional[str], bool]:
     import checkpoints
     row = checkpoints._norm(json.loads(ckpts[0].read_text()), ckpts[0])
     binary = d / "binary"
-    # The pipeline handles a finished sorted well itself, and resumes fine
-    # from a binary/ folder that still holds the recording.
-    if (row["stage"] >= checkpoints.FINAL_STAGE or row["stage"] < 2
-            or any((binary / n).is_file() for n in LOADABLE)):
+    # The pipeline skips a finished sorted well itself.
+    if row["stage"] >= checkpoints.FINAL_STAGE or row["stage"] < 2:
         return args, None, True
     if (row["status"] == "complete" and row["mode"] == "detection_only"
             and "--skip-spikesorting" in args):
         return args, (f"{MARK} {well}: already analysed in an earlier run "
-                      f"({row['last_updated'] or 'date unknown'}); its results are kept — {d}"), False
+                      f"({row['last_updated'] or 'date unknown'}); its results are kept"), False
+    # Not finished: it carries on from a binary/ folder that holds the recording.
+    if any((binary / n).is_file() for n in LOADABLE):
+        return args, None, True
     if binary.is_dir():
         return args + ["--force-restart"], (
             f"{MARK} {well}: starting again from the beginning — the earlier run's "

@@ -334,6 +334,7 @@ class QueuePayload(BaseModel):
     folders: list[str] = []
     rerun: bool = False
     priority: bool = False     # ahead of every regular date still waiting
+    redo: bool = False         # every well from the beginning, not only unfinished ones
     auto_handoff: Optional[bool] = None   # None = use the saved setting
 
 
@@ -1576,9 +1577,10 @@ def api_queue(payload: QueuePayload, request: Request):
     res = watcher.queue_folders(
         payload.folders, rerun=payload.rerun,
         on_complete=_batch_handoff if auto else None, user=_user(request),
-        priority=payload.priority)
+        priority=payload.priority, redo=payload.redo)
     if res["queued"]:
         _audit(request, "queued for analysis" + (" again" if payload.rerun else "")
+               + (", every well from the beginning" if payload.redo else "")
                + (" as priority" if payload.priority else ""),
                _dates(q["path"] for q in res["queued"]))
     if not res["queued"]:
