@@ -26,6 +26,13 @@ PROCESSING = re.compile(r"Processing : (\S+) recording : \S+ well_id : (well\d+)
 COMPLETE = re.compile(r"Processing Complete for (well\d+)")
 FAILED = re.compile(r"Subprocess failed for (well\d+)")
 CRITICAL = re.compile(r"CRITICAL FAILURE in (well\d+): (.*)")
+# well_gate.py on a well it did not start. No "Processing :" line follows, so
+# the well's recording comes from the driver's launch line before it.
+LAUNCH = re.compile(r"\[DRIVER\] Launching: .*?mea_analysis_routine\.py '([^']+)'.*--well (well\d+)")
+GATED = re.compile(r"MEA-BENCH (well\d+): (already analysed|empty recording)")
+EARLIER = "Already analysed in an earlier run; those results are kept."
+EMPTY = ("The recording holds no signal, so there is nothing to analyse. It was "
+         "probably stopped right after it started.")
 SPIKES = re.compile(r"Detected (\d+) total spikes")
 PHASE = re.compile(r"--- \[Phase ([^\]]+)\] (.+?) ---")
 NWB_CONVERTED = re.compile(r"NWB: converted (\S+?)/(\S+?)/(well\d+) -> \S+ \(.*?, (\d+) s\)")
@@ -66,6 +73,7 @@ def parse_job_log(text: str, finished: bool = False) -> dict[str, Any]:
     order: list[tuple] = []
     conv: list[dict] = []
     cur = None
+    launched = None
     last_ts = None
     conv_summary = None
     driver_seconds = None
@@ -97,6 +105,21 @@ def parse_job_log(text: str, finished: bool = False) -> dict[str, Any]:
             conv_summary = {"seconds": int(m.group(1)), "converted": int(m.group(2)),
                             "reused": int(m.group(3)), "failed": int(m.group(4))}
             continue
+        m = LAUNCH.search(line)
+        if m:
+            launched = (m.group(1), m.group(2))
+        m = GATED.search(line)
+        if m and launched and m.group(1) == launched[1]:
+            chip, run = _chip_run(launched[0])
+            cur = (chip, run, m.group(1))
+            if cur not in wells:
+                order.append(cur)
+            gone = m.group(2) == "already analysed"
+            wells[cur] = {"chip": chip, "run": run, "well": m.group(1), "started": last_ts,
+                          "finished": last_ts, "outcome": "earlier" if gone else "empty",
+                          "phase": "Skipped", "spikes": None,
+                          "reason": EARLIER if gone else EMPTY, "recording": launched[0]}
+            continue
         m = PROCESSING.search(line)
         if m:
             chip, run = _chip_run(m.group(1))
@@ -123,6 +146,11 @@ def parse_job_log(text: str, finished: bool = False) -> dict[str, Any]:
                 w["silent"] = True
         if "returned error: no_spikes" in line:
             w["silent"] = True
+        # The same two cases in logs written before the bench checked wells.
+        if "'si_file' referenced before assignment" in line:
+            w["was"] = "earlier"
+        elif "file.seek(file_size_bytes - 1)" in line:
+            w["was"] = "empty"
         m = CRITICAL.search(line)
         if m and m.group(1) == w["well"]:
             w["reason"] = m.group(2).strip()[:300]
@@ -134,7 +162,10 @@ def parse_job_log(text: str, finished: bool = False) -> dict[str, Any]:
         if m and m.group(1) == w["well"]:
             w["finished"] = last_ts
             why = w.get("reason") or ""
-            w["outcome"] = "not_recorded" if re.search(r"stream_id well\d+ is not in", why) else "failed"
+            w["outcome"] = ("not_recorded" if re.search(r"stream_id well\d+ is not in", why)
+                            else w.get("was") or "failed")
+            if w["outcome"] in ("earlier", "empty"):
+                w["reason"] = EARLIER if w["outcome"] == "earlier" else EMPTY
         m = DRIVER_DONE.search(line)
         if m:
             driver_seconds = float(m.group(1))
@@ -146,6 +177,7 @@ def parse_job_log(text: str, finished: bool = False) -> dict[str, Any]:
             w["reason"] = w["reason"] or "stopped without an error message"
         w["seconds"] = _secs(w["started"], w["finished"])
         w.pop("silent", None)
+        w.pop("was", None)
         rows.append(w)
     for c in conv:
         if c["outcome"] == "failed" and re.search(r"stream_id|is not in", c.get("reason", "")):

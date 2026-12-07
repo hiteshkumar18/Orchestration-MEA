@@ -43,6 +43,7 @@ Usage
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import uuid
@@ -76,10 +77,18 @@ LOG = logging.getLogger("mea.watcher")
 WELL_FAILED = re.compile(r"Subprocess failed for (well\d+)(?: in ([^\s']+))?")
 WELL_NOT_IN_RECORDING = re.compile(r"stream_id (well\d+) is not in")
 WELL_CONV_FAILED = re.compile(r"NWB conversion failed for (\S+?)(?: in (\S+))?: ")
+WELL_LAUNCH = re.compile(r"mea_analysis_routine\.py '([^']+)'.*--well (well\d+)")
+# What well_gate.py says about a well it did not start.
+WELL_GATED = re.compile(r"MEA-BENCH (well\d+): (already analysed|empty recording)")
+# The same two cases in logs from before the gate: a finished well the
+# pipeline could not resume, and a recording with no samples.
+WELL_RESUME_CRASH = "'si_file' referenced before assignment"
+WELL_EMPTY_CRASH = "file.seek(file_size_bytes - 1)"
 
 # This repo (Orchestration-MEA), not the analysis repo.
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ACTIVITY_SCRIPT = Path(__file__).resolve().parent / "activity_scan.py"
+WELL_GATE = Path(__file__).resolve().parent / "well_gate.py"
 # What a lab member points their AI at to get a report. Written into the
 # output folder (whichever it is at the time) by place_report_instructions().
 REPORT_INSTRUCTIONS = Path(__file__).resolve().parent / "skills" / "AI_REPORT_INSTRUCTIONS.md"
@@ -719,13 +728,22 @@ _listing_cache: dict[tuple[str, str], tuple[float, list[Path]]] = {}
 _listing_lock = threading.Lock()
 
 
+class ListingTimeout(Exception):
+    """A listing passed its deadline. Nothing is cached for that folder."""
+
+
 def list_h5(run_dir: Path, h5_glob: str = "data.raw.h5",
-            max_age: float = LISTING_TTL_SECONDS) -> list[Path]:
+            max_age: float = LISTING_TTL_SECONDS,
+            deadline: Optional[float] = None) -> list[Path]:
     """Every file under ``run_dir`` matching ``h5_glob``, depth-limited, cached.
 
     One pruned ``os.walk`` answers every question asked of a folder — which
     recordings it holds, which assays, where their metadata sits — so callers
     share this rather than each running their own ``rglob``. Read-only.
+
+    With ``deadline`` (a ``time.time()`` value), gives up with
+    ``ListingTimeout`` once it passes: a whole lab's folder on the NAS takes
+    minutes to walk, and the folder picker must not wait for that.
     """
     import fnmatch
     key = (str(run_dir), h5_glob)
@@ -740,6 +758,8 @@ def list_h5(run_dir: Path, h5_glob: str = "data.raw.h5",
     base_depth = root.rstrip(os.sep).count(os.sep)
     found: list[Path] = []
     for cur, dirs, files in os.walk(root):
+        if deadline is not None and time.time() > deadline:
+            raise ListingTimeout(root)
         if cur.rstrip(os.sep).count(os.sep) - base_depth >= MAX_RECORDING_DEPTH:
             dirs[:] = []
         else:
@@ -837,6 +857,36 @@ def path_is_within(child: str | Path, parent: str | Path) -> bool:
 
 def same_path(a: str | Path, b: str | Path) -> bool:
     return path_is_within(a, b) and path_is_within(b, a)
+
+
+def true_case(path: str | Path, _listed: Optional[dict] = None) -> str:
+    """The path spelled the way its folders are named.
+
+    The NAS ignores case, so ``.../kohlLab/...`` opens ``.../KohlLab/...``, but
+    the two spellings are different keys to everything here: a date queued
+    under one did not show as analysed under the other, and was run again.
+    Each part that is not listed in its folder takes the one name there that
+    matches it ignoring case. A part that cannot be checked is kept as typed.
+    ``_listed`` shares folder listings between calls.
+    """
+    p = Path(path).expanduser()
+    if not p.is_absolute():
+        return str(p)
+    listed = {} if _listed is None else _listed
+    cur = Path(p.anchor)
+    for part in p.parts[1:]:
+        if cur not in listed:
+            try:
+                listed[cur] = os.listdir(cur)
+            except OSError:
+                listed[cur] = None
+        names = listed[cur]
+        if names is not None and part not in names:
+            hits = [n for n in names if n.lower() == part.lower()]
+            if len(hits) == 1:
+                part = hits[0]
+        cur = cur / part
+    return str(cur)
 
 
 # MaxWell date folders are YYMMDD.
@@ -937,8 +987,16 @@ def cannot_write(folder: str | Path) -> Optional[str]:
 class Watcher:
     """Polls the watch directory and dispatches completed runs to the pipeline."""
 
+    # How the computer is shared between everyone's analyses: how many run at
+    # once, and where. The slots are sized from these when the watcher starts,
+    # so they can only change while nothing is in line or running.
+    SHARED_SETTINGS = ("max_concurrent_network", "max_concurrent_activity",
+                       "executor", "slurm_max_jobs")
+
     def __init__(self, cfg: JobConfig, on_event: Optional[Callable[[str, dict], None]] = None,
                  reconcile: bool = True):
+        # A job's own copy of the settings, on the threads working for it.
+        self._job_cfg = threading.local()
         self.cfg = cfg
         self.work_dir = Path(cfg.work_dir)
         self.work_dir.mkdir(parents=True, exist_ok=True)
@@ -981,13 +1039,7 @@ class Watcher:
 
         # One semaphore per analysis type. Acquired inside the worker thread, so
         # a queued job holds no resources while it waits.
-        self._slots = {
-            # On the cluster, Slurm decides where; this caps how many dates
-            # are handed to it at once.
-            JOB_NETWORK: threading.Semaphore(max(1, cfg.slurm_max_jobs if cfg.on_cluster(JOB_NETWORK)
-                                                 else cfg.max_concurrent_network)),
-            JOB_ACTIVITY: threading.Semaphore(max(1, cfg.max_concurrent_activity)),
-        }
+        self._slots = self._make_slots(cfg)
         # The order jobs take a free slot in: first come, first served, across
         # every watched project. A semaphore on its own mostly keeps that
         # order but does not promise it (a job arriving just as a slot frees
@@ -1049,6 +1101,55 @@ class Watcher:
         self._life_lock = threading.RLock()
         if reconcile and getattr(self, "_to_adopt", None):
             self._adopt_cluster_jobs(self._to_adopt)
+
+    @property
+    def cfg(self) -> JobConfig:
+        """The settings in force. On a job's thread, the copy taken when its
+        date was added: someone saving other settings meanwhile changes what
+        later dates do, never a date already in line or running."""
+        return getattr(self._job_cfg, "cfg", None) or self._cfg
+
+    @cfg.setter
+    def cfg(self, value: JobConfig) -> None:
+        self._cfg = value
+
+    def with_cfg(self, cfg: Optional[JobConfig], fn: Callable, *args):
+        """Call ``fn`` with ``cfg`` as this thread's settings."""
+        self._job_cfg.cfg = cfg
+        try:
+            return fn(*args)
+        finally:
+            self._job_cfg.cfg = None
+
+    @staticmethod
+    def _make_slots(cfg: JobConfig) -> dict[str, threading.Semaphore]:
+        return {
+            # On the cluster, Slurm decides where; this caps how many dates
+            # are handed to it at once.
+            JOB_NETWORK: threading.Semaphore(max(1, cfg.slurm_max_jobs if cfg.on_cluster(JOB_NETWORK)
+                                                 else cfg.max_concurrent_network)),
+            JOB_ACTIVITY: threading.Semaphore(max(1, cfg.max_concurrent_activity)),
+        }
+
+    def apply_config(self, cfg: JobConfig) -> None:
+        """Take new settings without stopping anything.
+
+        Dates already in line or running keep the settings they were added
+        with; the scan loop and dates added from now on use these. The caller
+        refuses a change to SHARED_SETTINGS while anything is in line or
+        running, so the slots can be sized again here when they change.
+        """
+        with self._life_lock:
+            resize = any(getattr(cfg, f) != getattr(self._cfg, f) for f in self.SHARED_SETTINGS)
+            self._cfg = cfg
+            if resize:
+                self._slots = self._make_slots(cfg)
+            # Worked out from the old settings: which analyses a folder
+            # offers, the folders found, whether the pipeline can run.
+            self._jobs_cache.clear()
+            with self._cand_lock:
+                self._cand_cache = None
+            self._preflight = None
 
     def _settings_snapshot(self, folder: Optional[str] = None) -> dict:
         """What a run is launched with — stored with each run in the history.
@@ -1887,6 +1988,8 @@ class Watcher:
                  user: Optional[dict] = None, priority: bool = False) -> None:
         """Start one analysis of one folder. `user` started it by hand; a
         date the scan loop found is started by whoever is watching."""
+        # The settings this date runs with, whatever is saved after this.
+        own_cfg = copy.deepcopy(self.cfg)
         key = self.state_key(run_dir.resolve(), job)
         label = JOB_LABELS.get(job, job)
         who = self._who(user or self._project_owner(run_dir) or self.watch_owner)
@@ -1943,7 +2046,7 @@ class Watcher:
         # gets round to it.
         self._join_line(job, key)
         threading.Thread(
-            target=self._run_job, args=(run_dir, job, key, cmd, log_path),
+            target=self.with_cfg, args=(own_cfg, self._run_job, run_dir, job, key, cmd, log_path),
             name=f"mea-{job}-{run_dir.name}", daemon=True,
         ).start()
 
@@ -2112,10 +2215,18 @@ class Watcher:
             shim_dir = self.work_dir / "pybin" / tag
             shim_dir.mkdir(parents=True, exist_ok=True)
             wrapper = shim_dir / "python3"
+            # Each well the driver starts is looked at first (well_gate.py):
+            # finished wells are kept rather than crashing on a re-run, and
+            # empty recordings are named. Nothing else goes through it.
+            py, gate = shlex.quote(str(target)), shlex.quote(str(WELL_GATE))
             body = ("#!/bin/sh\n"
                     "# Generated by Orchestration-MEA so that a hardcoded\n"
                     "# \"python3\" in the pipeline runs the configured interpreter.\n"
-                    f'exec {shlex.quote(str(target))} "$@"\n')
+                    'case "$1" in *mea_analysis_routine.py)\n'
+                    f'  if [ -f {gate} ] && [ "${{MEA_WELL_GATE:-1}}" != 0 ]; then\n'
+                    f'    exec {py} {gate} {py} "$@"; fi ;;\n'
+                    "esac\n"
+                    f'exec {py} "$@"\n')
 
             # Replace an earlier version of this shim before reading anything:
             # it was a symlink to the interpreter binary, and exists() follows
@@ -2183,25 +2294,48 @@ class Watcher:
         # "stream_id wellNNN is not in [...]" just before the driver reports
         # it. Nothing went wrong there and nothing can be done about it, so
         # it is counted apart rather than as a failure.
-        failed, missing = set(), set()
-        last_missing = None
+        # Wells analysed in an earlier run, and wells in an empty recording,
+        # are not failures either: the first keep their results, the second
+        # had nothing in them.
+        failed, missing, earlier, empty = set(), set(), set(), set()
+        last_missing, cur, crash = None, None, None
         for line in text.splitlines():
             if "[DRIVER] Launching:" in line:
-                last_missing = None
+                last_missing, crash = None, None
+                m = WELL_LAUNCH.search(line)
+                cur = (m.group(2), m.group(1)) if m else None
             m = WELL_NOT_IN_RECORDING.search(line)
             if m:
                 last_missing = m.group(1)
+            if WELL_RESUME_CRASH in line:
+                crash = earlier
+            elif WELL_EMPTY_CRASH in line:
+                crash = empty
+            m = WELL_GATED.search(line)
+            if m and cur and m.group(1) == cur[0]:
+                (earlier if m.group(2) == "already analysed" else empty).add(cur)
             for hit in WELL_FAILED.findall(line):
-                (missing if hit[0] == last_missing else failed).add(hit)
+                (missing if hit[0] == last_missing else crash if crash is not None
+                 else failed).add(hit)
         missing -= failed
         n_failed = len(failed) + conv_failed
-        if launched and n_failed and n_failed + len(missing) >= launched:
-            return (f"the driver exited 0 but all {launched} well subprocess(es) "
-                    "failed — see the driver log")
+        if launched and n_failed and n_failed + len(missing) + len(empty) >= launched:
+            return (f"the driver exited 0 but all {launched - len(missing) - len(empty)} "
+                    "well subprocess(es) failed — see the driver log")
+        if launched and not earlier and len(empty) + len(missing) >= launched and empty:
+            return ("the driver found no signal to analyse — every recording in this "
+                    "date is empty")
         said = []
         if n_failed:
             said.append(f"{n_failed} of {launched} well subprocess(es) failed "
                         "— see the driver log")
+        if earlier:
+            said.append(f"{len(earlier)} well(s) were already analysed in an earlier run; "
+                        "their results are kept")
+        if empty:
+            runs = ", ".join(sorted({Path(f).parent.name for _, f in empty if f}))
+            said.append(f"{len(empty)} well(s) are in an empty recording"
+                        + (f" ({runs})" if runs else "") + ", so there was nothing to analyse")
         if missing:
             said.append(f"{len(missing)} well(s) are not in their recording file, "
                         "so there was nothing to analyse")
@@ -3520,8 +3654,9 @@ class Watcher:
         than silently skipping folders after the fact.
         """
         out: list[dict] = []
+        listed: dict = {}
         for raw in paths:
-            d = Path(raw).expanduser()
+            d = Path(true_case(raw, listed))
             row: dict[str, Any] = {"path": str(d), "name": d.name, "jobs": [],
                                    "exists": d.is_dir()}
             if not row["exists"]:
@@ -3609,8 +3744,9 @@ class Watcher:
         queued: list[dict] = []
         skipped: list[dict] = []
 
+        listed: dict = {}
         for raw in paths:
-            d = Path(raw).expanduser()
+            d = Path(true_case(raw, listed))
             if not d.is_dir():
                 skipped.append({"path": str(d), "reason": "folder not found"})
                 continue
@@ -3656,6 +3792,7 @@ class Watcher:
                     "created_at": _now(),
                     "finished": False,
                     "on_complete": on_complete or self.on_batch_done,
+                    "cfg": copy.deepcopy(self.cfg),
                 }
             LOG.info("Queued %d job(s) as %s: %s", len(queued), batch_id,
                      ", ".join(sorted({q["name"] for q in queued})))
@@ -3686,7 +3823,7 @@ class Watcher:
             if hook:
                 # Never let a reporting failure look like an analysis failure.
                 try:
-                    threading.Thread(target=hook, args=(batch,),
+                    threading.Thread(target=self.with_cfg, args=(batch.get("cfg"), hook, batch),
                                      name=f"mea-{batch['id']}-report",
                                      daemon=True).start()
                 except Exception:  # noqa: BLE001
@@ -3723,7 +3860,7 @@ class Watcher:
     def batches(self) -> list[dict]:
         with self._batch_lock:
             return [{k: (sorted(v) if isinstance(v, set) else v)
-                     for k, v in b.items() if k != "on_complete"}
+                     for k, v in b.items() if k not in ("on_complete", "cfg")}
                     for b in self._batches.values()]
 
     # -- status for the UI --------------------------------------------------- #

@@ -62,7 +62,8 @@ from mea_repo import (  # noqa: E402
 import native_picker  # noqa: E402
 from watcher import (  # noqa: E402
     JobConfig, Watcher, DEFAULT_WORK_DIR, JOB_LABELS,
-    check_watch_folder, find_recordings, has_finished_marker, list_h5, path_is_within, same_path,
+    check_watch_folder, find_recordings, has_finished_marker, list_h5, ListingTimeout,
+    path_is_within, same_path, true_case,
 )
 import handoff  # noqa: E402
 from accounts import Accounts  # noqa: E402
@@ -176,8 +177,13 @@ def _record_event(kind: str, payload: dict) -> None:
     if kind == "date_finished" and payload.get("folder"):
         # A date the watcher picked up by itself; batches report through
         # their own hook. Never on the job's thread: a report takes a while.
-        threading.Thread(target=_date_handoff, args=(payload["folder"],),
-                         name="mea-date-report", daemon=True).start()
+        # Called on the job's thread: report with the settings it ran with.
+        w = _watcher
+        if w is not None:
+            target, args = w.with_cfg, (w.cfg, _date_handoff, payload["folder"])
+        else:
+            target, args = _date_handoff, (payload["folder"],)
+        threading.Thread(target=target, args=args, name="mea-date-report", daemon=True).start()
 
 
 def load_job_config() -> JobConfig:
@@ -292,6 +298,9 @@ CLUSTER_FIELDS = ("executor", "slurm_nodes", "slurm_nas_here", "slurm_cpus", "sl
 
 class BrowsePayload(BaseModel):
     path: str = ""
+    # Seconds to spend finding recordings in the folders listed. The picker
+    # passes a few; Add recordings waits longer. None: no limit.
+    budget: Optional[float] = None
 
 
 class PickPayload(BaseModel):
@@ -411,18 +420,13 @@ def api_get_config():
 @app.post("/api/config")
 def api_set_config(payload: ConfigPayload, request: Request):
     watcher = get_watcher()
-    if watcher.is_running:
-        raise HTTPException(409, "Stop the watcher before changing configuration.")
-    # Saving replaces the watcher. Jobs still in flight belong to the old one:
-    # the new one would mark them interrupted while they are in fact running,
-    # and the same folder could then be started a second time on top of them.
-    # The settings page is already locked while analyses run; this holds the
-    # same line for anything else that calls the API.
+    # Saving while someone else's dates are in line or running, or while the
+    # watcher is watching, must not disturb them. Then the settings are taken
+    # in place (Watcher.apply_config): those dates keep the settings they were
+    # added with. Only when nothing is busy is the watcher replaced, as before.
     busy = sorted({e.get("run") or k for k, e in watcher.state.all().items()
                    if e.get("status") in ("dispatched", "queued", "running")})
-    if busy:
-        raise HTTPException(409, "Settings cannot be changed while analyses are running "
-                                 f"({', '.join(busy)}). Wait for them to finish, or stop them first.")
+    in_place = bool(busy) or watcher.is_running
 
     opt_errors = validate_options(payload.driver_options)
     if opt_errors:
@@ -479,6 +483,13 @@ def api_set_config(payload: ConfigPayload, request: Request):
     errors = cfg.validate()
     if errors:
         raise HTTPException(400, {"errors": errors})
+    if busy:
+        changed = [f for f in Watcher.SHARED_SETTINGS
+                   if getattr(cfg, f) != getattr(watcher.cfg, f)]
+        if changed:
+            raise HTTPException(409, "How many analyses run at once, and where they run, can only be "
+                                     "changed when nothing is in line or running "
+                                     f"({', '.join(busy)}). Everything else can be saved now.")
 
     global _watcher
     with _watcher_lock:
@@ -487,19 +498,24 @@ def api_set_config(payload: ConfigPayload, request: Request):
         if _watcher is not None:
             cfg.watch_dirs = [dict(e) for e in _watcher.cfg.watch_dirs]
         cfg.save(CONFIG_PATH)
-        # Stop the old one first. Replacing the reference does not stop its
-        # scan loop: that thread keeps walking the watch directory and keeps
-        # its own StateStore, so the process ends up with two watchers writing
-        # the same state file. Saving config from the UI is the ordinary way to
-        # reach this line, which made it the ordinary way to get two.
-        #
-        # stop() ends the scan loop but deliberately leaves running jobs alone
-        # — a Kilosort run mid-flight should survive a settings change.
-        old, _watcher = _watcher, None
-        if old is not None and old.is_running:
-            LOG.info("Configuration changed — stopping the previous watcher")
-            old.stop()
-        _watcher = Watcher(cfg, on_event=_record_event)
+        if in_place:
+            get_watcher_unlocked().apply_config(cfg)
+            LOG.info("Settings saved while %s; dates already added keep their settings",
+                     "analyses run" if busy else "watching")
+        else:
+            # Stop the old one first. Replacing the reference does not stop its
+            # scan loop: that thread keeps walking the watch directory and keeps
+            # its own StateStore, so the process ends up with two watchers writing
+            # the same state file. Saving config from the UI is the ordinary way to
+            # reach this line, which made it the ordinary way to get two.
+            #
+            # stop() ends the scan loop but deliberately leaves running jobs alone
+            # — a Kilosort run mid-flight should survive a settings change.
+            old, _watcher = _watcher, None
+            if old is not None and old.is_running:
+                LOG.info("Configuration changed — stopping the previous watcher")
+                old.stop()
+            _watcher = Watcher(cfg, on_event=_record_event)
 
     # "detected" is only ever produced by a dry run, and it counts as claimed —
     # so a run marked that way would never be analyzed for real. Clear those
@@ -524,30 +540,85 @@ def api_set_config(payload: ConfigPayload, request: Request):
 # --------------------------------------------------------------------------- #
 # Routes — helpers
 # --------------------------------------------------------------------------- #
+def _subfolders(p: Path) -> list[Path]:
+    return sorted((c for c in p.iterdir() if c.is_dir() and not c.name.startswith(".")),
+                  key=lambda c: c.name.lower())
+
+
+def resolve_typed_path(raw: str) -> tuple[Path, str, str]:
+    """The folder a typed path means, as (folder, filter, note).
+
+    A path that exists is used as it is. Otherwise each part is completed when
+    exactly one folder there starts with it (case ignored), so ``/mnt/ben/raw``
+    finds ``/mnt/benshalom-nas/raw_data``. Where that is not possible, stop at
+    the last folder that exists: ``filter`` is the part typed after it when
+    several folders start with it, and ``note`` says what happened.
+    """
+    p = Path(raw.strip() or str(Path.home())).expanduser()
+    if not p.is_absolute():
+        p = Path.home() / p
+    if p.exists():
+        p = Path(true_case(p))
+        return (p if p.is_dir() else p.parent), "", ""
+    cur = Path(p.anchor)
+    for part in p.parts[1:]:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        if (cur / part).is_dir():
+            cur = cur / part
+            continue
+        try:
+            subs = _subfolders(cur)
+        except OSError:
+            subs = []
+        low = part.lower()
+        hits = [c for c in subs if c.name.lower() == low] or \
+               [c for c in subs if c.name.lower().startswith(low)]
+        if len(hits) == 1:
+            cur = hits[0]
+            continue
+        if hits:
+            return cur, part, f"Several folders here start with “{part}”. Pick one."
+        return cur, "", f"There is no folder starting with “{part}” here, so this shows {cur}."
+    return cur, "", ""
+
+
 @app.post("/api/browse")
 def api_browse(payload: BrowsePayload):
-    """List subdirectories so the UI can offer a server-side path picker."""
-    raw = payload.path.strip() or str(Path.home())
-    p = Path(raw).expanduser()
-    if not p.exists():
-        raise HTTPException(404, f"Path does not exist: {p}")
-    if not p.is_dir():
-        p = p.parent
+    """List subdirectories so the UI can offer a server-side path picker.
+
+    Read-only. A typed path that does not exist is completed where it can be
+    (see ``resolve_typed_path``) instead of refused.
+    """
+    p, filt, note = resolve_typed_path(payload.path)
     try:
-        entries = sorted(
-            (c for c in p.iterdir() if c.is_dir() and not c.name.startswith(".")),
-            key=lambda c: c.name.lower(),
-        )
+        entries = _subfolders(p)
     except PermissionError:
         raise HTTPException(403, f"Permission denied: {p}")
+    if filt:
+        entries = [c for c in entries if c.name.lower().startswith(filt.lower())]
 
     cfg = get_watcher().cfg
-    items = []
+    deadline = time.time() + payload.budget if payload.budget is not None else None
+    items, unchecked = [], 0
     for c in entries:
         # One cached, depth-limited listing per folder answers all three
         # questions. This used to be up to four full rglob walks per child,
         # which over the NAS made the picker take minutes during a job.
-        found = list_h5(c, cfg.h5_glob)
+        # Past the budget the rest are listed by name only: a folder holding
+        # a whole lab's data takes a minute or more to walk.
+        try:
+            found = list_h5(c, cfg.h5_glob, deadline=deadline)
+        except ListingTimeout:
+            unchecked += 1
+            items.append({"name": c.name, "path": str(c), "is_run": None,
+                          "recordings": None, "finished": None})
+            continue
+        except OSError:
+            found = []
         recs = [r for r in found if not cfg.assay_subfolder or cfg.assay_subfolder in r.parts]
         rec = recs[0] if recs else (found[0] if found else None)
         items.append({
@@ -559,7 +630,8 @@ def api_browse(payload: BrowsePayload):
                                              listing=found)
                          if rec is not None else None),
         })
-    return {"path": str(p), "parent": str(p.parent) if p.parent != p else None, "entries": items}
+    return {"path": str(p), "parent": str(p.parent) if p.parent != p else None,
+            "entries": items, "note": note, "unchecked": unchecked}
 
 
 class PythonPayload(BaseModel):
@@ -764,9 +836,17 @@ def api_project_check(payload: ProjectPayload):
     """What a folder is, before adding it: a project, the lab folder, the
     outer project folder or a date. Only lists folders."""
     cfg = get_watcher().cfg
-    res = check_watch_folder(payload.path)
-    problems = _project_problems(cfg, payload.path) if res["kind"] != "missing" else []
-    return {**res, "path": payload.path, "problems": problems,
+    path = payload.path.strip()
+    # A partly typed path that leads to exactly one folder is checked as that.
+    if path and not Path(path).expanduser().exists():
+        done, filt, note = resolve_typed_path(path)
+        if not filt and not note:
+            path = str(done)
+    elif path:
+        path = true_case(path).rstrip("/")
+    res = check_watch_folder(path)
+    problems = _project_problems(cfg, path) if res["kind"] != "missing" else []
+    return {**res, "path": path, "problems": problems,
             "ok": res["ok"] and not problems}
 
 
@@ -774,7 +854,7 @@ def api_project_check(payload: ProjectPayload):
 def api_project_add(payload: ProjectPayload, request: Request):
     """Watch another project. Allowed while analyses run: its dates join the
     same queue."""
-    path = payload.path.strip().rstrip("/")
+    path = true_case(payload.path.strip()).rstrip("/") if payload.path.strip() else ""
     res = check_watch_folder(path)
     with _watcher_lock:
         watcher = get_watcher_unlocked()

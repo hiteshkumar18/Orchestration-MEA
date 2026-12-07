@@ -413,6 +413,8 @@ function plainNote(job) {
 function plainWellError(r, note) {
   const e = String(r.error || note?.fail || "");
   if (/stream_id well\d+ is not in/.test(e)) return "Not in this recording file — nothing to analyse.";
+  if (/MEA-BENCH well\d+: empty recording|file_size_bytes/.test(e)) return "Empty recording — it holds no signal, so there is nothing to analyse.";
+  if (/'si_file' referenced before assignment/.test(e)) return "Already analysed in an earlier run; those results are kept.";
   if (/n_samples=\d+ should be >= n_clusters/.test(e)) return "Almost no activity in this well.";
   if (/out of memory/i.test(e)) return "Ran out of memory.";
   if (r.status !== "complete" && !e) return "Stopped without an error message.";
@@ -441,12 +443,17 @@ function parseWellNotes(lines) {
       ...notes[cur],
       silent: true
     };
+    if (/MEA-BENCH well\d+: empty recording|file\.seek\(file_size_bytes - 1\)/.test(l)) notes[cur] = {
+      ...notes[cur],
+      empty: true
+    };
   }
   return notes;
 }
 function wellClass(r, note, finished) {
   if (r.status === "complete") return note?.silent ? "silent" : "complete";
   if (note?.fail && /stream_id well\d+ is not in/.test(note.fail)) return "absent";
+  if (note?.empty) return "nosignal";
   if (note?.silent) return "silent";
   if (r.status === "failed" || note?.fail || finished) return "failed";
   return "running";
@@ -456,6 +463,7 @@ function wellCounts(data, finished) {
     complete: 0,
     silent: 0,
     absent: 0,
+    nosignal: 0,
     failed: 0,
     running: 0
   };
@@ -598,31 +606,52 @@ function Confirm({
     onClick: () => onClose(true)
   }, ask.ok || "Continue"))));
 }
+const remember = (k, v) => {
+  try {
+    v ? localStorage.setItem(k, v) : localStorage.removeItem(k);
+  } catch (e) {}
+};
+const recall = k => {
+  try {
+    return localStorage.getItem(k) || "";
+  } catch (e) {
+    return "";
+  }
+};
 function Browser({
   initial,
   onPick,
   onClose
 }) {
   const [d, setD] = useState(null),
-    [p, setP] = useState(initial || ""),
+    [p, setP] = useState(initial || recall("mea-browse")),
     [e, setE] = useState("");
+  const [busy, setBusy] = useState(false);
+  const seq = useRef(0);
   const load = useCallback(async q => {
+    const n = ++seq.current;
+    setBusy(true);
+    setE("");
     try {
-      setE("");
       const r = await api("/api/browse", {
         method: "POST",
         body: JSON.stringify({
-          path: q
+          path: q,
+          budget: 1.5
         })
       });
+      if (n !== seq.current) return;
       setD(r);
       setP(r.path);
+      remember("mea-browse", r.path);
     } catch (x) {
-      setE(x.message);
+      if (n === seq.current) setE(x.message);
+    } finally {
+      if (n === seq.current) setBusy(false);
     }
   }, []);
   useEffect(() => {
-    load(initial || "");
+    load(initial || recall("mea-browse"));
   }, [load, initial]);
   return React.createElement("div", {
     className: "br"
@@ -633,12 +662,14 @@ function Browser({
     value: p,
     onChange: ev => setP(ev.target.value),
     onKeyDown: ev => ev.key === "Enter" && load(p),
-    "aria-label": "Folder path"
+    "aria-label": "Folder path",
+    title: "Type part of a path and press Go: each folder name is completed when only one folder starts with it"
   }), React.createElement("button", {
     className: "btn sm",
     onClick: () => load(p)
   }, "Go"), React.createElement("button", {
     className: "btn ink sm",
+    disabled: busy,
     onClick: () => {
       onPick(p);
       onClose();
@@ -649,8 +680,26 @@ function Browser({
       color: "var(--red)",
       fontSize: 13.5
     }
-  }, e), React.createElement("div", {
-    className: "br-l"
+  }, e), !e && d?.note && React.createElement("div", {
+    className: "hint",
+    style: {
+      padding: "10px 14px"
+    }
+  }, d.note), busy && React.createElement("div", {
+    className: "hint",
+    style: {
+      padding: "10px 14px",
+      display: "flex",
+      gap: 8,
+      alignItems: "center"
+    }
+  }, React.createElement("span", {
+    className: "spin"
+  }), " Reading the folder\u2026"), React.createElement("div", {
+    className: "br-l",
+    style: busy ? {
+      opacity: .5
+    } : null
   }, d?.parent && React.createElement("div", {
     className: "br-i",
     onClick: () => load(d.parent)
@@ -724,12 +773,13 @@ function Plates({
     complete: "finished",
     silent: "finished, but no spikes were detected",
     absent: "not in this recording file — nothing to analyse",
+    nosignal: "empty recording — it holds no signal, so there is nothing to analyse",
     running: "in progress"
   };
   let i = 0;
   return React.createElement(React.Fragment, null, React.createElement("div", {
     className: "legend"
-  }, React.createElement("span", null, React.createElement("b", null, c.complete), "\xA0finished"), c.silent > 0 && React.createElement("span", null, React.createElement("b", null, c.silent), "\xA0no activity"), c.absent > 0 && React.createElement("span", null, React.createElement("b", null, c.absent), "\xA0not in the recording file"), c.running > 0 && React.createElement("span", null, React.createElement("b", null, c.running), "\xA0in progress"), c.failed > 0 && React.createElement("span", {
+  }, React.createElement("span", null, React.createElement("b", null, c.complete), "\xA0finished"), c.silent > 0 && React.createElement("span", null, React.createElement("b", null, c.silent), "\xA0no activity"), c.absent > 0 && React.createElement("span", null, React.createElement("b", null, c.absent), "\xA0not in the recording file"), c.nosignal > 0 && React.createElement("span", null, React.createElement("b", null, c.nosignal), "\xA0empty recording"), c.running > 0 && React.createElement("span", null, React.createElement("b", null, c.running), "\xA0in progress"), c.failed > 0 && React.createElement("span", {
     style: {
       color: "var(--red)"
     }
@@ -748,7 +798,9 @@ function Plates({
     className: "well-k failed"
   }), "problem"), React.createElement("span", null, React.createElement("i", {
     className: "well-k absent"
-  }), "not in the recording file"), React.createElement("span", null, React.createElement("i", {
+  }), "not in the recording file"), c.nosignal > 0 && React.createElement("span", null, React.createElement("i", {
+    className: "well-k nosignal"
+  }), "empty recording"), React.createElement("span", null, React.createElement("i", {
     className: "well-k none"
   }), "not recorded")), React.createElement("div", {
     className: "plates"
@@ -876,7 +928,7 @@ function Line({
   const netDone = net && (net.status === "done" || net.status === "failed");
   const wc = netDone && wells?.wells && wells.notes ? wellCounts(wells, true) : null;
   const refined = wc && {
-    t: [`${wc.complete} wells finished`, wc.silent && `${wc.silent} with no activity`, wc.absent && `${wc.absent} not in the recording file`, wc.failed && `${wc.failed} with problems`].filter(Boolean).join(" · "),
+    t: [`${wc.complete} wells finished`, wc.silent && `${wc.silent} with no activity`, wc.absent && `${wc.absent} not in the recording file`, wc.nosignal && `${wc.nosignal} in an empty recording`, wc.failed && `${wc.failed} with problems`].filter(Boolean).join(" · "),
     k: wc.failed ? "bad" : ""
   };
   return React.createElement(React.Fragment, null, React.createElement("div", {
@@ -1064,7 +1116,7 @@ function AddRecordings({
 }) {
   const watched = (projects || []).filter(p => p.exists !== false);
   const first = (watched.find(p => !p.paused) || watched[0])?.path || "";
-  const [dir, setDir] = useState(first);
+  const [dir, setDir] = useState(() => recall("mea-add-dir") || first);
   const [entries, setEntries] = useState(null);
   const [info, setInfo] = useState({});
   const [sel, setSel] = useState({});
@@ -1073,19 +1125,24 @@ function AddRecordings({
   const [busy, setBusy] = useState(false);
   const [browse, setBrowse] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [unchecked, setUnchecked] = useState(0);
   const load = useCallback(async path => {
     setEntries(null);
     setSel({});
+    setUnchecked(0);
     try {
       const r = await api("/api/browse", {
         method: "POST",
         body: JSON.stringify({
-          path
+          path,
+          budget: 20
         })
       });
       setDir(r.path);
+      remember("mea-add-dir", r.path);
       const runs = (r.entries || []).filter(x => x.is_run);
       setEntries(runs);
+      setUnchecked(r.unchecked || 0);
       setInfo({});
       if (runs.length) {
         setChecking(true);
@@ -1111,8 +1168,13 @@ function AddRecordings({
       toast("Could not read that folder", e.message, "error");
     }
   }, [toast]);
+  const started = useRef(false);
   useEffect(() => {
-    if (first) load(first);
+    const at = recall("mea-add-dir") || first;
+    if (at && !started.current) {
+      started.current = true;
+      load(at);
+    }
   }, [first, load]);
   const done = p => {
     const j = info[p]?.jobs || [];
@@ -1232,7 +1294,7 @@ function AddRecordings({
     icon: React.createElement(Alert, {
       s: 17
     })
-  }, "No recording dates were found in this folder. Choose the folder that", React.createElement("b", null, " contains"), " the date folders (like ", React.createElement("span", {
+  }, "No recording dates were found in this folder", unchecked ? ` (${unchecked} folder${unchecked === 1 ? " was" : "s were"} too big to check)` : "", ". Choose the folder that", React.createElement("b", null, " contains"), " the date folders (like ", React.createElement("span", {
     className: "mono"
   }, "260818"), ").") : React.createElement(React.Fragment, null, React.createElement("div", {
     style: {
@@ -1250,7 +1312,9 @@ function AddRecordings({
     }
   }, React.createElement("span", {
     className: "spin"
-  }), " Checking which dates were already analysed\u2026"), React.createElement("button", {
+  }), " Checking which dates were already analysed\u2026"), unchecked > 0 && React.createElement("span", {
+    className: "hint"
+  }, unchecked, " folder", unchecked === 1 ? " was" : "s were", " too big to check and ", unchecked === 1 ? "is" : "are", " not shown."), React.createElement("button", {
     className: "btn sm",
     disabled: checking || !fresh.length,
     onClick: () => setSel(Object.fromEntries(fresh.map(x => [x.path, true])))
@@ -1648,7 +1712,11 @@ function WatchedProjects({
   onChange,
   watching
 }) {
-  const [path, setPath] = useState("");
+  const [path, setPathNow] = useState(() => recall("mea-watch-path"));
+  const setPath = v => {
+    setPathNow(v);
+    remember("mea-watch-path", v);
+  };
   const [br, setBr] = useState(false);
   const [chk, setChk] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -1659,12 +1727,14 @@ function WatchedProjects({
     setPath(p);
     setBusy(true);
     try {
-      setChk(await api("/api/projects/check", {
+      const r = await api("/api/projects/check", {
         method: "POST",
         body: JSON.stringify({
           path: p
         })
-      }));
+      });
+      if (r.path && r.path !== p) setPath(r.path);
+      setChk(r);
     } catch (e) {
       setChk({
         ok: false,
@@ -1884,7 +1954,7 @@ const LAB_NODES = [{
 function ClusterSettings({
   cfg,
   setT,
-  locked,
+  shared,
   toast,
   sorting
 }) {
@@ -1932,7 +2002,7 @@ function ClusterSettings({
     max: max,
     step: step,
     value: cfg[k] ?? "",
-    disabled: locked,
+    disabled: shared && k === "slurm_max_jobs",
     onChange: e => setT(k, e.target.value === "" ? "" : Number(e.target.value))
   }), hint && React.createElement("span", {
     className: "hint-s"
@@ -1978,7 +2048,7 @@ function ClusterSettings({
     name: "executor",
     value: v,
     checked: (cfg.executor || "local") === v,
-    disabled: locked || v === "slurm" && !cfg.cluster_ready && !on,
+    disabled: shared || v === "slurm" && !cfg.cluster_ready && !on,
     onChange: () => setT("executor", v)
   }), l))), !cfg.cluster_ready && !on && React.createElement("div", {
     className: "hint-s",
@@ -2013,33 +2083,28 @@ function ClusterSettings({
     className: "inp mono",
     placeholder: "computer name",
     value: n.node || "",
-    disabled: locked,
     onChange: e => setNode(i, "node", e.target.value)
   }), React.createElement("input", {
     "aria-label": "Analysis Python",
     className: "inp mono",
     placeholder: "\u2026/MEA-Analysis/.venv/bin/python3",
     value: n.python || "",
-    disabled: locked,
     onChange: e => setNode(i, "python", e.target.value)
   }), React.createElement("input", {
     "aria-label": "MEA-Analysis folder",
     className: "inp mono",
     placeholder: "\u2026/MEA-Analysis",
     value: n.mea_repo || "",
-    disabled: locked,
     onChange: e => setNode(i, "mea_repo", e.target.value)
   }), React.createElement("input", {
     "aria-label": "NAS on it",
     className: "inp mono",
     placeholder: "/mnt/benshalom-nas",
     value: n.nas || "",
-    disabled: locked,
     onChange: e => setNode(i, "nas", e.target.value)
   }), React.createElement("button", {
     className: "btn ghost sm",
     "aria-label": `Remove ${n.node || "computer"}`,
-    disabled: locked,
     onClick: () => setT("slurm_nodes", nodes.filter((_, j) => j !== i))
   }, React.createElement(X, {
     s: 13
@@ -2052,7 +2117,6 @@ function ClusterSettings({
     }
   }, React.createElement("button", {
     className: "btn sm",
-    disabled: locked,
     onClick: () => setT("slurm_nodes", [...nodes, {
       node: "",
       python: "",
@@ -2061,7 +2125,6 @@ function ClusterSettings({
     }])
   }, "Add a computer"), nodes.length === 0 && React.createElement("button", {
     className: "btn sm",
-    disabled: locked,
     onClick: () => setT("slurm_nodes", LAB_NODES)
   }, "Use the lab\u2019s three computers")), React.createElement("div", {
     className: "f"
@@ -2073,7 +2136,6 @@ function ClusterSettings({
     className: "inp mono",
     placeholder: "/mnt/benshalom-nas",
     value: cfg.slurm_nas_here || "",
-    disabled: locked,
     onChange: e => setT("slurm_nas_here", e.target.value)
   }), React.createElement("span", {
     className: "hint-s"
@@ -2088,7 +2150,6 @@ function ClusterSettings({
     id: "cl-gpu",
     className: "sel",
     value: cfg.slurm_gpu_node || "",
-    disabled: locked,
     onChange: e => setT("slurm_gpu_node", e.target.value)
   }, React.createElement("option", {
     value: ""
@@ -2211,7 +2272,7 @@ function Settings({
   cfg,
   setCfg,
   schema,
-  locked,
+  shared,
   onSave,
   busy,
   toast,
@@ -2267,16 +2328,16 @@ function Settings({
   };
   return React.createElement("div", {
     className: "rise"
-  }, locked && React.createElement("div", {
+  }, shared && React.createElement("div", {
     style: {
       marginBottom: 18
     }
   }, React.createElement(Callout, {
-    kind: "amber",
-    icon: React.createElement(Alert, {
+    kind: "blue",
+    icon: React.createElement(Info, {
       s: 17
     })
-  }, React.createElement("b", null, "Settings are locked while analyses are running."), " Changing them now could disturb the running work. They unlock as soon as the current analyses finish.")), React.createElement(WatchedProjects, {
+  }, React.createElement("b", null, "Analyses are running."), " You can still change and save settings: dates already in line or running keep the settings they were added with, and yours apply to the dates added after you save. Only how many analyses run at once, and where they run, wait until nothing is in line or running.")), React.createElement(WatchedProjects, {
     projects: projects,
     user: user,
     toast: toast,
@@ -2307,11 +2368,9 @@ function Settings({
     id: "out",
     className: "inp mono",
     value: cfg.driver_options.output_dir ?? "",
-    disabled: locked,
     onChange: e => setO("output_dir", e.target.value || null)
   }), React.createElement("button", {
     className: "btn",
-    disabled: locked,
     onClick: () => setBr(br === "out" ? null : "out")
   }, React.createElement(Folder, {
     s: 15
@@ -2321,7 +2380,6 @@ function Settings({
     className: "mono"
   }, cfg.env.suggested_output), " ", React.createElement("button", {
     className: "btn ghost sm",
-    disabled: locked,
     onClick: () => setO("output_dir", cfg.env.suggested_output)
   }, "Use it"))), br === "out" && React.createElement(Browser, {
     initial: cfg.driver_options.output_dir || "",
@@ -2340,56 +2398,52 @@ function Settings({
   }, React.createElement(Switch, {
     id: "net",
     checked: cfg.run_network,
-    disabled: locked,
     onChange: v => setT("run_network", v),
     label: "Network analysis",
     hint: "Spikes and network bursts from each well's network recording."
   }), React.createElement(Switch, {
     id: "sort",
     checked: sorting,
-    disabled: locked || !cfg.run_network,
+    disabled: !cfg.run_network,
     onChange: v => setO("skip_spikesorting", !v),
     label: "Spike sorting (slow \u2014 about an hour per well)",
     hint: sorting ? "On: separates individual neurons with the graphics card. Much slower." : "Off (recommended): counts spikes on each electrode. A few minutes per well, no graphics card needed."
   }), React.createElement(Switch, {
     id: "nwb",
     checked: !!cfg.nwb_convert,
-    disabled: locked || !cfg.run_network,
+    disabled: !cfg.run_network,
     onChange: v => setT("nwb_convert", v),
     label: "Convert to NWB first (for sharing on DANDI)",
     hint: cfg.nwb_convert ? "On: each well is saved as an NWB file in the results folder, and the analysis reads it from there. Conversion adds a few seconds per well and about one more copy of the data on disk." : "Off: the analysis reads the original recordings directly. Turn on to also keep a standard NWB copy of every well."
   }), React.createElement(Switch, {
     id: "act",
     checked: cfg.run_activity,
-    disabled: locked,
     onChange: v => setT("run_activity", v),
     label: "Activity scan",
     hint: "Whole-chip activity maps and quality checks. Takes seconds."
   }), React.createElement(Switch, {
     id: "stg",
     checked: !!cfg.stage_locally,
-    disabled: locked,
     onChange: v => setT("stage_locally", v),
     label: "Use the fast local disk while working",
     hint: "Keeps big temporary files on the computer's fast disk and deletes them afterwards. Several times faster."
   }), cfg.stage_locally && React.createElement(Switch, {
     id: "cln",
     checked: !!cfg.driver_options.clean_up,
-    disabled: locked,
     onChange: v => setO("clean_up", v),
     label: "Delete each well's working files as soon as it finishes",
     hint: cfg.driver_options.clean_up ? "On (recommended): only one well's working files, up to about 150 GB, are on the fast disk at a time." : "Off: every well's working files stay until the whole date has finished. A big date can need several TB, the fast disk can fill up, and the remaining wells then fail."
   }), cfg.stage_locally && React.createElement(Switch, {
     id: "cpy",
     checked: !!cfg.copy_input_first,
-    disabled: locked || cfg.nwb_convert,
+    disabled: cfg.nwb_convert,
     onChange: v => setT("copy_input_first", v),
     label: "Copy the recordings to the fast disk first",
     hint: cfg.nwb_convert ? "Not used while NWB conversion is on." : cfg.copy_input_first ? "On: each date's recordings are copied to the fast disk in one go, analysed there, and the copies deleted afterwards. The originals are only read. Needs room for the date's recordings." : "Off: the analysis reads the recordings from where they are, in small pieces. From the NAS that is slower."
   })))), React.createElement(ClusterSettings, {
     cfg: cfg,
     setT: setT,
-    locked: locked,
+    shared: shared,
     toast: toast,
     sorting: sorting && cfg.run_network
   }), React.createElement("details", {
@@ -2416,7 +2470,6 @@ function Settings({
     type: "number",
     min: "1",
     value: cfg.settle_seconds,
-    disabled: locked,
     onChange: e => setT("settle_seconds", e.target.value)
   })), React.createElement("div", {
     className: "f"
@@ -2427,7 +2480,6 @@ function Settings({
     type: "number",
     min: "1",
     value: cfg.poll_seconds,
-    disabled: locked,
     onChange: e => setT("poll_seconds", e.target.value)
   })), React.createElement("div", {
     className: "f"
@@ -2439,7 +2491,8 @@ function Settings({
     min: "1",
     max: "8",
     value: cfg.max_concurrent_network ?? 1,
-    disabled: locked,
+    disabled: shared,
+    title: shared ? "Can be changed when nothing is in line or running" : undefined,
     onChange: e => setT("max_concurrent_network", e.target.value)
   })), React.createElement("div", {
     className: "f"
@@ -2451,7 +2504,8 @@ function Settings({
     min: "1",
     max: "16",
     value: cfg.max_concurrent_activity ?? 2,
-    disabled: locked,
+    disabled: shared,
+    title: shared ? "Can be changed when nothing is in line or running" : undefined,
     onChange: e => setT("max_concurrent_activity", e.target.value)
   })), React.createElement("div", {
     className: "f"
@@ -2460,7 +2514,6 @@ function Settings({
   }, "Fast-disk folder"), React.createElement("input", {
     className: "inp mono",
     value: cfg.scratch_dir || "",
-    disabled: locked,
     onChange: e => setT("scratch_dir", e.target.value)
   })), React.createElement("div", {
     className: "f"
@@ -2469,7 +2522,6 @@ function Settings({
   }, "NWB compression"), React.createElement("select", {
     className: "sel",
     value: cfg.nwb_compression || "gzip",
-    disabled: locked,
     onChange: e => setT("nwb_compression", e.target.value)
   }, React.createElement("option", {
     value: "gzip"
@@ -2484,33 +2536,28 @@ function Settings({
     type: "number",
     min: "0",
     value: cfg.stage_min_free_gb ?? 200,
-    disabled: locked,
     onChange: e => setT("stage_min_free_gb", e.target.value)
   }))), React.createElement(Switch, {
     id: "mk",
     checked: cfg.require_finished_marker,
-    disabled: locked,
     onChange: v => setT("require_finished_marker", v),
     label: "Wait for MaxWell's 'finished' mark",
     hint: "Also require the recording software to have marked the recording complete."
   }), React.createElement(Switch, {
     id: "ex",
     checked: cfg.skip_settle_for_existing,
-    disabled: locked,
     onChange: v => setT("skip_settle_for_existing", v),
     label: "Folders already here are ready",
     hint: "Skip the copy check for folders present when watching starts."
   }), React.createElement(Switch, {
     id: "dry",
     checked: cfg.dry_run,
-    disabled: locked,
     onChange: v => setT("dry_run", v),
     label: "Test mode",
     hint: "Find recordings and show what would run, without running anything."
   }), React.createElement(Switch, {
     id: "lio",
     checked: cfg.logs_in_output !== false,
-    disabled: locked,
     onChange: v => setT("logs_in_output", v),
     label: "Keep logs beside the results"
   }), React.createElement("div", {
@@ -2526,7 +2573,6 @@ function Settings({
     className: "inp mono",
     placeholder: "(detected automatically)",
     value: cfg.driver_python ?? "",
-    disabled: locked,
     onChange: e => setT("driver_python", e.target.value)
   }), React.createElement("button", {
     className: "btn",
@@ -2589,7 +2635,7 @@ function Settings({
       key: f.key,
       spec: f,
       value: cfg.driver_options[f.key],
-      onChange: locked ? () => {} : setO
+      onChange: setO
     }))));
   }), React.createElement("div", {
     style: {
@@ -2626,7 +2672,7 @@ function Settings({
     className: "hint"
   }, "Changes apply to analyses started after you save."), React.createElement("button", {
     className: "btn ink",
-    disabled: locked || busy,
+    disabled: busy,
     onClick: () => onSave()
   }, busy ? React.createElement("span", {
     className: "spin"
@@ -2650,6 +2696,8 @@ const WELL_OUT = {
   complete: ["finished", "ok"],
   silent: ["no activity", "queue"],
   not_recorded: ["not in the recording file", "wait"],
+  earlier: ["analysed earlier", "ok"],
+  empty: ["empty recording", "wait"],
   failed: ["problem", "bad"],
   stopped: ["stopped", "bad"],
   running: ["in progress", "run"]
@@ -3337,7 +3385,7 @@ function RunDetail({
     className: "tal-k"
   }, "Wells"), React.createElement("div", {
     className: "rd-v"
-  }, d.job === "network" ? `${(ls.counts || {}).complete || 0} finished${probs.length ? ` · ${probs.length} problem${probs.length === 1 ? "" : "s"}` : ""}` : (ls.summary || {}).wells ?? "—"))), d.error && React.createElement("div", {
+  }, d.job === "network" ? `${(ls.counts || {}).complete || 0} finished${(ls.counts || {}).earlier ? ` · ${ls.counts.earlier} analysed earlier` : ""}${(ls.counts || {}).empty ? ` · ${ls.counts.empty} empty` : ""}${probs.length ? ` · ${probs.length} problem${probs.length === 1 ? "" : "s"}` : ""}` : (ls.summary || {}).wells ?? "—"))), d.error && React.createElement("div", {
     style: {
       marginBottom: 18
     }
@@ -4156,7 +4204,7 @@ function App({
     cfg: cfg,
     setCfg: setCfg,
     schema: schema,
-    locked: active > 0,
+    shared: active > 0 || inLine,
     onSave: save,
     busy: busy,
     toast: toast,
