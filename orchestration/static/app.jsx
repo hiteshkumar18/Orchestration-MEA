@@ -126,6 +126,8 @@ function plainNote(job){
 function plainWellError(r,note){
   const e=String(r.error||note?.fail||"");
   if(/stream_id well\d+ is not in/.test(e))return"Not in this recording file — nothing to analyse.";
+  if(/MEA-BENCH well\d+: empty recording|file_size_bytes/.test(e))return"Empty recording — it holds no signal, so there is nothing to analyse.";
+  if(/'si_file' referenced before assignment/.test(e))return"Already analysed in an earlier run; those results are kept.";
   if(/n_samples=\d+ should be >= n_clusters/.test(e))return"Almost no activity in this well.";
   if(/out of memory/i.test(e))return"Ran out of memory.";
   if(r.status!=="complete"&&!e)return"Stopped without an error message.";
@@ -143,19 +145,21 @@ function parseWellNotes(lines){
     m=/CRITICAL FAILURE in (well\d+): (.*)/.exec(l);
     if(m&&cur.endsWith("|"+m[1])){notes[cur]={...notes[cur],fail:m[2].trim()};continue;}
     if(/Detected 0 total spikes|returned error: no_spikes/.test(l))notes[cur]={...notes[cur],silent:true};
+    if(/MEA-BENCH well\d+: empty recording|file\.seek\(file_size_bytes - 1\)/.test(l))notes[cur]={...notes[cur],empty:true};
   }
   return notes;
 }
-// complete | silent | absent | failed | running
+// complete | silent | absent | nosignal | failed | running
 function wellClass(r,note,finished){
   if(r.status==="complete")return note?.silent?"silent":"complete";
   if(note?.fail&&/stream_id well\d+ is not in/.test(note.fail))return"absent";
+  if(note?.empty)return"nosignal";
   if(note?.silent)return"silent";
   if(r.status==="failed"||note?.fail||finished)return"failed";
   return"running";
 }
 function wellCounts(data,finished){
-  const c={complete:0,silent:0,absent:0,failed:0,running:0};
+  const c={complete:0,silent:0,absent:0,nosignal:0,failed:0,running:0};
   (data?.wells||[]).forEach(r=>{c[wellClass(r,data.notes?.[`${r.chip_id}|${r.run_id}|${r.well}`],finished)]++;});
   return c;
 }
@@ -280,13 +284,15 @@ function Plates({data,finished}){
   const c=wellCounts(data,finished);
   const probs=rows.filter(r=>wellClass(r,note(r),finished)==="failed");
   const tips={complete:"finished",silent:"finished, but no spikes were detected",
-    absent:"not in this recording file — nothing to analyse",running:"in progress"};
+    absent:"not in this recording file — nothing to analyse",
+    nosignal:"empty recording — it holds no signal, so there is nothing to analyse",running:"in progress"};
   let i=0;
   return (<>
     <div className="legend">
       <span><b>{c.complete}</b>&nbsp;finished</span>
       {c.silent>0&&<span><b>{c.silent}</b>&nbsp;no activity</span>}
       {c.absent>0&&<span><b>{c.absent}</b>&nbsp;not in the recording file</span>}
+      {c.nosignal>0&&<span><b>{c.nosignal}</b>&nbsp;empty recording</span>}
       {c.running>0&&<span><b>{c.running}</b>&nbsp;in progress</span>}
       {c.failed>0&&<span style={{color:"var(--red)"}}><b>{c.failed}</b>&nbsp;problem{c.failed===1?"":"s"}</span>}
     </div>
@@ -294,6 +300,7 @@ function Plates({data,finished}){
       <span><i className="well-k complete"/>finished</span><span><i className="well-k silent"/>no activity</span>
       {!finished&&<span><i className="well-k running"/>in progress</span>}
       <span><i className="well-k failed"/>problem</span><span><i className="well-k absent"/>not in the recording file</span>
+      {c.nosignal>0&&<span><i className="well-k nosignal"/>empty recording</span>}
       <span><i className="well-k none"/>not recorded</span>
     </div>
     <div className="plates">
@@ -365,7 +372,8 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
   const netDone=net&&(net.status==="done"||net.status==="failed");
   const wc=netDone&&wells?.wells&&wells.notes?wellCounts(wells,true):null;
   const refined=wc&&{t:[`${wc.complete} wells finished`,wc.silent&&`${wc.silent} with no activity`,
-    wc.absent&&`${wc.absent} not in the recording file`,wc.failed&&`${wc.failed} with problems`].filter(Boolean).join(" · "),
+    wc.absent&&`${wc.absent} not in the recording file`,wc.nosignal&&`${wc.nosignal} in an empty recording`,
+    wc.failed&&`${wc.failed} with problems`].filter(Boolean).join(" · "),
     k:wc.failed?"bad":""};
   return (<>
     <div className="line rise" style={{"--i":i}}>
@@ -1029,6 +1037,7 @@ const fmtBytes=b=>{if(b==null)return"—";const u=["B","KB","MB","GB","TB"];let 
   while(v>=1024&&i<u.length-1){v/=1024;i++;}return`${v<10&&i?v.toFixed(1):Math.round(v)} ${u[i]}`;};
 const pct=(a,b)=>b?Math.round(100*a/b):0;
 const WELL_OUT={complete:["finished","ok"],silent:["no activity","queue"],not_recorded:["not in the recording file","wait"],
+  earlier:["analysed earlier","ok"],empty:["empty recording","wait"],
   failed:["problem","bad"],stopped:["stopped","bad"],running:["in progress","run"]};
 const RUN_SAY={done:["Done","ok"],failed:["Failed","bad"],interrupted:["Interrupted","wait"],held:["On hold","wait"],running:["Analysing","run"],
   dispatched:["Starting","queue"],queued:["In line","queue"],detected:["Found (test mode)","wait"]};
@@ -1274,7 +1283,7 @@ function RunDetail({id,onLog,onBack}){
       <div className="tal"><div className="tal-k">{["done","failed","interrupted","held"].includes(d.status)?"Took":"Running for"}</div><div className="rd-v">{d.elapsed_s!=null?dur(d.elapsed_s):"—"}</div></div>
       <div className="tal"><div className="tal-k">Finished</div><div className="rd-v">{d.completed_at?ago(d.completed_at):"not yet"}</div></div>
       <div className="tal"><div className="tal-k">Wells</div><div className="rd-v">{d.job==="network"?
-        `${(ls.counts||{}).complete||0} finished${probs.length?` · ${probs.length} problem${probs.length===1?"":"s"}`:""}`:((ls.summary||{}).wells??"—")}</div></div>
+        `${(ls.counts||{}).complete||0} finished${(ls.counts||{}).earlier?` · ${ls.counts.earlier} analysed earlier`:""}${(ls.counts||{}).empty?` · ${ls.counts.empty} empty`:""}${probs.length?` · ${probs.length} problem${probs.length===1?"":"s"}`:""}`:((ls.summary||{}).wells??"—")}</div></div>
     </div>
 
     {d.error&&<div style={{marginBottom:18}}><Callout kind="red" icon={<Alert s={17}/>}><b>What went wrong:</b> {d.error}</Callout></div>}

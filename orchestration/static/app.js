@@ -413,6 +413,8 @@ function plainNote(job) {
 function plainWellError(r, note) {
   const e = String(r.error || note?.fail || "");
   if (/stream_id well\d+ is not in/.test(e)) return "Not in this recording file — nothing to analyse.";
+  if (/MEA-BENCH well\d+: empty recording|file_size_bytes/.test(e)) return "Empty recording — it holds no signal, so there is nothing to analyse.";
+  if (/'si_file' referenced before assignment/.test(e)) return "Already analysed in an earlier run; those results are kept.";
   if (/n_samples=\d+ should be >= n_clusters/.test(e)) return "Almost no activity in this well.";
   if (/out of memory/i.test(e)) return "Ran out of memory.";
   if (r.status !== "complete" && !e) return "Stopped without an error message.";
@@ -441,12 +443,17 @@ function parseWellNotes(lines) {
       ...notes[cur],
       silent: true
     };
+    if (/MEA-BENCH well\d+: empty recording|file\.seek\(file_size_bytes - 1\)/.test(l)) notes[cur] = {
+      ...notes[cur],
+      empty: true
+    };
   }
   return notes;
 }
 function wellClass(r, note, finished) {
   if (r.status === "complete") return note?.silent ? "silent" : "complete";
   if (note?.fail && /stream_id well\d+ is not in/.test(note.fail)) return "absent";
+  if (note?.empty) return "nosignal";
   if (note?.silent) return "silent";
   if (r.status === "failed" || note?.fail || finished) return "failed";
   return "running";
@@ -456,6 +463,7 @@ function wellCounts(data, finished) {
     complete: 0,
     silent: 0,
     absent: 0,
+    nosignal: 0,
     failed: 0,
     running: 0
   };
@@ -765,12 +773,13 @@ function Plates({
     complete: "finished",
     silent: "finished, but no spikes were detected",
     absent: "not in this recording file — nothing to analyse",
+    nosignal: "empty recording — it holds no signal, so there is nothing to analyse",
     running: "in progress"
   };
   let i = 0;
   return React.createElement(React.Fragment, null, React.createElement("div", {
     className: "legend"
-  }, React.createElement("span", null, React.createElement("b", null, c.complete), "\xA0finished"), c.silent > 0 && React.createElement("span", null, React.createElement("b", null, c.silent), "\xA0no activity"), c.absent > 0 && React.createElement("span", null, React.createElement("b", null, c.absent), "\xA0not in the recording file"), c.running > 0 && React.createElement("span", null, React.createElement("b", null, c.running), "\xA0in progress"), c.failed > 0 && React.createElement("span", {
+  }, React.createElement("span", null, React.createElement("b", null, c.complete), "\xA0finished"), c.silent > 0 && React.createElement("span", null, React.createElement("b", null, c.silent), "\xA0no activity"), c.absent > 0 && React.createElement("span", null, React.createElement("b", null, c.absent), "\xA0not in the recording file"), c.nosignal > 0 && React.createElement("span", null, React.createElement("b", null, c.nosignal), "\xA0empty recording"), c.running > 0 && React.createElement("span", null, React.createElement("b", null, c.running), "\xA0in progress"), c.failed > 0 && React.createElement("span", {
     style: {
       color: "var(--red)"
     }
@@ -789,7 +798,9 @@ function Plates({
     className: "well-k failed"
   }), "problem"), React.createElement("span", null, React.createElement("i", {
     className: "well-k absent"
-  }), "not in the recording file"), React.createElement("span", null, React.createElement("i", {
+  }), "not in the recording file"), c.nosignal > 0 && React.createElement("span", null, React.createElement("i", {
+    className: "well-k nosignal"
+  }), "empty recording"), React.createElement("span", null, React.createElement("i", {
     className: "well-k none"
   }), "not recorded")), React.createElement("div", {
     className: "plates"
@@ -917,7 +928,7 @@ function Line({
   const netDone = net && (net.status === "done" || net.status === "failed");
   const wc = netDone && wells?.wells && wells.notes ? wellCounts(wells, true) : null;
   const refined = wc && {
-    t: [`${wc.complete} wells finished`, wc.silent && `${wc.silent} with no activity`, wc.absent && `${wc.absent} not in the recording file`, wc.failed && `${wc.failed} with problems`].filter(Boolean).join(" · "),
+    t: [`${wc.complete} wells finished`, wc.silent && `${wc.silent} with no activity`, wc.absent && `${wc.absent} not in the recording file`, wc.nosignal && `${wc.nosignal} in an empty recording`, wc.failed && `${wc.failed} with problems`].filter(Boolean).join(" · "),
     k: wc.failed ? "bad" : ""
   };
   return React.createElement(React.Fragment, null, React.createElement("div", {
@@ -2685,6 +2696,8 @@ const WELL_OUT = {
   complete: ["finished", "ok"],
   silent: ["no activity", "queue"],
   not_recorded: ["not in the recording file", "wait"],
+  earlier: ["analysed earlier", "ok"],
+  empty: ["empty recording", "wait"],
   failed: ["problem", "bad"],
   stopped: ["stopped", "bad"],
   running: ["in progress", "run"]
@@ -3372,7 +3385,7 @@ function RunDetail({
     className: "tal-k"
   }, "Wells"), React.createElement("div", {
     className: "rd-v"
-  }, d.job === "network" ? `${(ls.counts || {}).complete || 0} finished${probs.length ? ` · ${probs.length} problem${probs.length === 1 ? "" : "s"}` : ""}` : (ls.summary || {}).wells ?? "—"))), d.error && React.createElement("div", {
+  }, d.job === "network" ? `${(ls.counts || {}).complete || 0} finished${(ls.counts || {}).earlier ? ` · ${ls.counts.earlier} analysed earlier` : ""}${(ls.counts || {}).empty ? ` · ${ls.counts.empty} empty` : ""}${probs.length ? ` · ${probs.length} problem${probs.length === 1 ? "" : "s"}` : ""}` : (ls.summary || {}).wells ?? "—"))), d.error && React.createElement("div", {
     style: {
       marginBottom: 18
     }

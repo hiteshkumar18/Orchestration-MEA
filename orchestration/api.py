@@ -63,7 +63,7 @@ import native_picker  # noqa: E402
 from watcher import (  # noqa: E402
     JobConfig, Watcher, DEFAULT_WORK_DIR, JOB_LABELS,
     check_watch_folder, find_recordings, has_finished_marker, list_h5, ListingTimeout,
-    path_is_within, same_path,
+    path_is_within, same_path, true_case,
 )
 import handoff  # noqa: E402
 from accounts import Accounts  # noqa: E402
@@ -558,6 +558,7 @@ def resolve_typed_path(raw: str) -> tuple[Path, str, str]:
     if not p.is_absolute():
         p = Path.home() / p
     if p.exists():
+        p = Path(true_case(p))
         return (p if p.is_dir() else p.parent), "", ""
     cur = Path(p.anchor)
     for part in p.parts[1:]:
@@ -841,6 +842,8 @@ def api_project_check(payload: ProjectPayload):
         done, filt, note = resolve_typed_path(path)
         if not filt and not note:
             path = str(done)
+    elif path:
+        path = true_case(path).rstrip("/")
     res = check_watch_folder(path)
     problems = _project_problems(cfg, path) if res["kind"] != "missing" else []
     return {**res, "path": path, "problems": problems,
@@ -851,7 +854,7 @@ def api_project_check(payload: ProjectPayload):
 def api_project_add(payload: ProjectPayload, request: Request):
     """Watch another project. Allowed while analyses run: its dates join the
     same queue."""
-    path = payload.path.strip().rstrip("/")
+    path = true_case(payload.path.strip()).rstrip("/") if payload.path.strip() else ""
     res = check_watch_folder(path)
     with _watcher_lock:
         watcher = get_watcher_unlocked()
