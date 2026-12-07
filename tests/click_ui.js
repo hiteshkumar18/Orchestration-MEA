@@ -37,7 +37,9 @@ const data={
    '[2026-12-07 13:50:15,238] INFO: Processing : /in/260828/M08092/Network/000045/data.raw.h5 recording : rec0000 well_id : well000',
    'MEA-BENCH well000: empty recording — 000045 holds no samples (84 KB file), so there is nothing to analyse.'],path:run.log},
 };
-w.fetch=u=>{const p=String(u).split('?')[0];
+const sent=[];   // what the page asked the server to do
+w.fetch=(u,o)=>{const p=String(u).split('?')[0];
+  if(o&&o.method==='POST')sent.push({path:p,body:JSON.parse(o.body||'{}')});
   return Promise.resolve({ok:true,status:200,json:()=>Promise.resolve(data[p]??{}),
                           text:()=>Promise.resolve(JSON.stringify(data[p]??{}))});};
 w.React=require('react'); w.ReactDOM=require('react-dom/client');
@@ -61,9 +63,22 @@ setTimeout(()=>{
     if(!/1\s*empty recording/.test(txt())||!txt().includes('recording 000045'))
       errors.push('the well in an empty recording is missing from the Wells panel');
     click('Log');
-    setTimeout(()=>{
-      console.error=orig;
+    setTimeout(async()=>{
       console.log('after Log click:', txt().length, 'chars');
+      // Analyse again: "Finish the rest" keeps finished wells, "Redo every well" does not.
+      const again=async choice=>{
+        sent.length=0;
+        w.document.querySelector('button[aria-label="Analyse again"]').dispatchEvent(new w.MouseEvent('click',{bubbles:true}));
+        await new Promise(r=>setTimeout(r,300));
+        if(!click(choice))errors.push(`no "${choice}" button in the Analyse again dialog`);
+        await new Promise(r=>setTimeout(r,500));
+        return sent.find(x=>x.path==='/api/queue')?.body;
+      };
+      const rest=await again('Finish the rest'), all=await again('Redo every well');
+      console.log('Finish the rest sends', JSON.stringify(rest), '· Redo every well sends', JSON.stringify(all));
+      if(!rest||rest.rerun!==true||rest.redo!==false)errors.push('Finish the rest must queue again without redo');
+      if(!all||all.rerun!==true||all.redo!==true)errors.push('Redo every well must queue again with redo');
+      console.error=orig;
       if(errors.length){console.log('\nERRORS:'); errors.slice(0,3).forEach(e=>console.log('  '+e.split('\n').slice(0,6).join('\n  ')));}
       else console.log('\nno errors');
       process.exit(errors.length?1:0);

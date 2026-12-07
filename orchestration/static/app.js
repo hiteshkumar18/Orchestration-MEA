@@ -4057,11 +4057,14 @@ function App({
   };
   const onAgain = async f => {
     const dt = prettyDate(f.date);
-    if (!(await ask({
+    const choice = await ask({
       title: `Analyse ${dt.big} again?`,
-      ok: "Analyse again",
-      body: "Its results will be computed again from the recordings and replaced. This can take a while."
-    }))) return;
+      ok: "Finish the rest",
+      alt: "Redo every well",
+      body: "Finish the rest: wells that already have results keep them, and only the others are analysed. " + "Use this after a date was stopped or had problems.\n\n" + "Redo every well: every well is analysed again from the beginning and its results are replaced. " + "Use this after changing the settings. It takes as long as the first time."
+    });
+    if (!choice) return;
+    const redo = choice === "alt";
     run_(async () => {
       for (const j of f.jobs) await api("/api/runs/reset", {
         method: "POST",
@@ -4073,10 +4076,11 @@ function App({
         method: "POST",
         body: JSON.stringify({
           folders: [f.folder],
-          rerun: true
+          rerun: true,
+          redo
         })
       });
-    }, "Added again", `${dt.big} will be analysed again.`);
+    }, "Added again", redo ? `Every well of ${dt.big} will be analysed again from the beginning.` : `${dt.big}: the wells without results will be analysed.`);
   };
   const openLogPath = (path, title) => {
     const l = {

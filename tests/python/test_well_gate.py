@@ -23,7 +23,7 @@ import numpy as np
 import _path  # noqa: F401
 import well_gate
 from rundetail import parse_job_log
-from watcher import JobConfig, Watcher, true_case
+from watcher import JOB_ACTIVITY, JOB_NETWORK, JobConfig, Watcher, true_case
 
 ROUTINE = "/mea/mea_analysis_routine.py"
 
@@ -92,9 +92,12 @@ class DecideTest(Case):
         args, say, run = well_gate.decide(self.args(rec))
         self.assertFalse(run)
         self.assertTrue(say.startswith("MEA-BENCH well000: already analysed in an earlier run"))
-        self.assertIn(str(d), say)
-        # With no binary/ left at all, the same.
+        self.assertTrue(say.endswith("its results are kept"))
+        # With no binary/ left at all, the same; and with clean-up off, when
+        # binary/ still holds the recording the pipeline could carry on from.
         (d / "binary").rmdir()
+        self.assertFalse(well_gate.decide(self.args(rec))[2])
+        self.well(rec, binary="saved")
         self.assertFalse(well_gate.decide(self.args(rec))[2])
 
     def test_cleaned_up_before_it_finished_starts_again(self):
@@ -109,7 +112,7 @@ class DecideTest(Case):
         rec = self.recording()
         new = self.args(rec)
         self.assertEqual(well_gate.decide(new), (new, None, True))        # never run
-        self.well(rec, binary="saved")                                     # resumable
+        self.well(rec, results=False, binary="saved")                      # resumable
         self.assertEqual(well_gate.decide(new), (new, None, True))
         self.well(rec, well="well001", stage=1, binary="empty")            # mid-preprocessing
         self.assertEqual(well_gate.decide(self.args(rec, "well001"))[2], True)
@@ -144,9 +147,57 @@ class DecideTest(Case):
         self.assertFalse(run)
         self.assertRegex(say, r"^MEA-BENCH well001: empty recording — 000045 holds no samples "
                               r"\(\d+ KB file\)")
+        # Asking again does not put samples in it.
+        self.assertFalse(well_gate.decide(self.args(rec, "well001", "--force-restart"))[2])
         # Big files are never opened; they have samples.
         big = self.recording(run="000046", samples=0, size_pad=well_gate.EMPTY_MAX_BYTES + 1)
         self.assertTrue(well_gate.decide(self.args(big))[2])
+
+
+class RedoTest(unittest.TestCase):
+    """"Analyse again" → "Redo every well": --force-restart for that date only."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.date = root / "P" / "P" / "261117"
+        rec = self.date / "M07297" / "Network" / "000034" / "data.raw.h5"
+        rec.parent.mkdir(parents=True)
+        rec.write_bytes(b"")
+        self.w = Watcher(JobConfig(work_dir=str(root / "work"), watch_dir=str(root), dry_run=True,
+                                   driver_options={"skip_spikesorting": True, "clean_up": True}),
+                         reconcile=False)
+        self.key = self.w.state_key(self.date.resolve(), JOB_NETWORK)
+
+    def command(self, **kw):
+        self.w.dispatch(self.date, JOB_NETWORK, **kw)
+        return self.w.state.get(self.key)["command"]
+
+    def test_redo_restarts_every_well_of_that_date_only(self):
+        self.assertNotIn("--force-restart", self.command())
+        self.assertIn("--force-restart", self.command(redo=True))
+        self.assertTrue(self.w.state.get(self.key)["redo"])
+        self.assertFalse(self.w.cfg.driver_options.get("force_restart"),
+                         "the saved settings are not changed")
+        self.w.dispatch(self.date, JOB_ACTIVITY, redo=True)
+        act = self.w.state.get(self.w.state_key(self.date.resolve(), JOB_ACTIVITY))
+        self.assertFalse(act["redo"])
+
+    def test_a_redo_cut_short_stays_a_redo(self):
+        for cut in ("interrupted", "held"):
+            self.w.state.update(self.key, status=cut, redo=True)
+            self.assertIn("--force-restart", self.command(), cut)
+        # Once it has run, the next queueing is a plain one again.
+        self.w.state.update(self.key, status="done", redo=True)
+        self.assertNotIn("--force-restart", self.command())
+
+    def test_queueing_with_redo(self):
+        r = self.w.queue_folders([str(self.date)], redo=True)
+        self.assertEqual(len(r["queued"]), 1)
+        e = self.w.state.get(self.key)
+        self.assertIn("--force-restart", e["command"])
+        self.assertIn("every well from the beginning", e["detail"])
 
 
 class ShimTest(Case):
