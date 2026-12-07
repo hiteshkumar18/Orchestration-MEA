@@ -149,6 +149,14 @@ function parseWellNotes(lines){
   }
   return notes;
 }
+// Wells in an empty recording are not started, so they have no checkpoint
+// row; without one they would be missing from the plates and the counts.
+function withEmptyWells(rows,notes){
+  const have=new Set((rows||[]).map(r=>`${r.chip_id}|${r.run_id}|${r.well}`));
+  const extra=Object.keys(notes).filter(k=>notes[k].empty&&!have.has(k)).map(k=>{
+    const [chip_id,run_id,well]=k.split("|");return{chip_id,run_id,well,status:"skipped"};});
+  return extra.length?[...(rows||[]),...extra]:rows;
+}
 // complete | silent | absent | nosignal | failed | running
 function wellClass(r,note,finished){
   if(r.status==="complete")return note?.silent?"silent":"complete";
@@ -1439,7 +1447,8 @@ function App({user,onSignOut}){
       const [d,lg]=await Promise.all([
         api(`/api/runs/checkpoints?path=${encodeURIComponent(folder)}`),
         logPath?api(`/api/runs/log?path=${encodeURIComponent(logPath)}&tail=1000000`).catch(()=>null):null]);
-      setWells(w=>({...w,[folder]:{...d,notes:lg?parseWellNotes(lg.lines||[]):{}}}));}
+      const notes=lg?parseWellNotes(lg.lines||[]):{};
+      setWells(w=>({...w,[folder]:{...d,wells:withEmptyWells(d.wells,notes),notes}}));}
     catch(e){setWells(w=>({...w,[folder]:{error:e.message}}));}
     finally{delete inFlight.current[folder];}
   },[]);

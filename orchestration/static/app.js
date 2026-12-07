@@ -450,6 +450,19 @@ function parseWellNotes(lines) {
   }
   return notes;
 }
+function withEmptyWells(rows, notes) {
+  const have = new Set((rows || []).map(r => `${r.chip_id}|${r.run_id}|${r.well}`));
+  const extra = Object.keys(notes).filter(k => notes[k].empty && !have.has(k)).map(k => {
+    const [chip_id, run_id, well] = k.split("|");
+    return {
+      chip_id,
+      run_id,
+      well,
+      status: "skipped"
+    };
+  });
+  return extra.length ? [...(rows || []), ...extra] : rows;
+}
 function wellClass(r, note, finished) {
   if (r.status === "complete") return note?.silent ? "silent" : "complete";
   if (note?.fail && /stream_id well\d+ is not in/.test(note.fail)) return "absent";
@@ -3745,11 +3758,13 @@ function App({
     inFlight.current[folder] = true;
     try {
       const [d, lg] = await Promise.all([api(`/api/runs/checkpoints?path=${encodeURIComponent(folder)}`), logPath ? api(`/api/runs/log?path=${encodeURIComponent(logPath)}&tail=1000000`).catch(() => null) : null]);
+      const notes = lg ? parseWellNotes(lg.lines || []) : {};
       setWells(w => ({
         ...w,
         [folder]: {
           ...d,
-          notes: lg ? parseWellNotes(lg.lines || []) : {}
+          wells: withEmptyWells(d.wells, notes),
+          notes
         }
       }));
     } catch (e) {

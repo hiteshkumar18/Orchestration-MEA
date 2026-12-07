@@ -32,7 +32,10 @@ const data={
    wells:[{well:'well001',run_id:'000061',chip_id:'M07036',stage:10,stage_name:'Reports complete',
            progress:1,status:'complete',failed_stage:null,error:null,
            last_updated:'2026-10-05 10:00:00',data_dir:'/in/260828',output_dir:'/out/w1'}]},
- '/api/runs/log':{lines:['line one','line two'],path:run.log},
+ // A well in an empty recording is never started, so it has no checkpoint row.
+ '/api/runs/log':{lines:['line one','line two',
+   '[2026-12-07 13:50:15,238] INFO: Processing : /in/260828/M08092/Network/000045/data.raw.h5 recording : rec0000 well_id : well000',
+   'MEA-BENCH well000: empty recording — 000045 holds no samples (84 KB file), so there is nothing to analyse.'],path:run.log},
 };
 w.fetch=u=>{const p=String(u).split('?')[0];
   return Promise.resolve({ok:true,status:200,json:()=>Promise.resolve(data[p]??{}),
@@ -55,6 +58,8 @@ setTimeout(()=>{
   click('Wells');
   setTimeout(()=>{
     console.log('after Wells click:', txt().length, 'chars');
+    if(!/1\s*empty recording/.test(txt())||!txt().includes('recording 000045'))
+      errors.push('the well in an empty recording is missing from the Wells panel');
     click('Log');
     setTimeout(()=>{
       console.error=orig;
