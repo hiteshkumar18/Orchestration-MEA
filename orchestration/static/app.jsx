@@ -77,6 +77,7 @@ const JOB={
   detected:  {say:"Found (test mode)",  k:"wait"},
   interrupted:{say:"Paused — will resume",k:"wait"},
   held:      {say:"On hold",            k:"wait"},
+  preempted: {say:"Paused for someone's date",k:"wait"},
   done:      {say:"Done",               k:"ok"},
   failed:    {say:"Needs attention",    k:"bad"},
 };
@@ -90,6 +91,7 @@ function folderState(jobs){
   if(sts.includes("failed"))return"failed";
   if(sts.length&&sts.every(s=>s==="done"))return"done";
   if(sts.includes("interrupted"))return"interrupted";
+  if(sts.includes("preempted"))return"preempted";
   if(sts.includes("held"))return"held";
   return sts[0]||"waiting";
 }
@@ -100,6 +102,7 @@ function plainNote(job){
   let m=/(\d+) of (\d+) well subprocess\(es\) failed/.exec(d);
   if(m) return {t:`${m[2]-m[1]} of ${m[2]} wells finished · ${m[1]} had problems`,k:"warn"};
   if(job.status==="held")return{t:"Taken off the queue — press Resume to analyse it",k:""};
+  if(job.status==="preempted")return{t:"An old project, paused to make room for someone's date. It carries on by itself, keeping the wells it finished.",k:""};
   if(job.status==="failed"){
     if(/cancelled/i.test(e))return{t:"Stopped by hand — press “Analyse again” to redo it.",k:"bad"};
     if(/GPU is not usable/i.test(e))return{t:"The graphics card was not available.",k:"bad"};
@@ -688,7 +691,7 @@ function AiReport({cfg,reports,toast}){
 /* ── Watched projects ─────────────────────────────────────────────────── */
 // A project's dates by what is happening to them.
 const projCounts=c=>{c=c||{};const n=(...k)=>k.reduce((a,x)=>a+(c[x]||0),0);
-  return {wait:n("waiting","interrupted","held","detected"),line:n("dispatched","queued"),
+  return {wait:n("waiting","interrupted","held","preempted","detected"),line:n("dispatched","queued"),
           run:n("running"),done:n("done"),bad:n("failed")};};
 
 function ProjectRow({p,watching,user,acts,busy,onPause,onRemove}){
@@ -886,6 +889,31 @@ function ClusterSettings({cfg,setT,shared,toast,sorting}){
     </div>);
 }
 
+/* ── Old projects: the lab's master sheet, worked through when free ──── */
+function OldProjectsSettings({cfg,setT}){
+  const on=!!cfg.backfill_enabled;
+  return (
+    <div className="sec">
+      <div className="sec-h"><div className="sec-t">Old projects</div>
+        <div className="sec-d">Analyse every date on the lab's master sheet, oldest first, whenever the bench is free</div></div>
+      <div className="card"><div className="card-b">
+        <Switch id="bf-on" checked={on} onChange={v=>setT("backfill_enabled",v)}
+                label="Analyse old projects when nobody needs the bench"
+                hint={on?"On: when a Network slot is free and no one's date is waiting, the oldest date not yet analysed starts. Network analysis and Activity scan, without spike sorting. Anyone's date goes first: an old date in its way stops, and carries on later from where it was.":
+                  "Off: only dates people add or watch are analysed."}/>
+        <div className="row2" style={{marginTop:12}}>
+          <div className="f"><label className="f-l" htmlFor="bf-sheet">Master sheet</label>
+            <input id="bf-sheet" className="inp mono" value={cfg.backfill_sheet||""} onChange={e=>setT("backfill_sheet",e.target.value)}
+                   placeholder="/mnt/benshalom-nas/raw_data/MaxTwo_Project_Master_Sheet_VERIFIED.xlsx"/>
+            <span className="hint-s">Only read, never changed. Read again by itself when it changes.</span></div>
+          <div className="f"><label className="f-l" htmlFor="bf-free">Stop starting old dates when the results disk has less than (GB) free</label>
+            <input id="bf-free" className="inp tnum" type="number" min="0" value={cfg.backfill_min_free_gb??1000}
+                   onChange={e=>setT("backfill_min_free_gb",e.target.value===""?"":Number(e.target.value))}/></div>
+        </div>
+      </div></div>
+    </div>);
+}
+
 /* ── Settings tab ─────────────────────────────────────────────────────── */
 function Field({spec,value,onChange}){
   const set=v=>onChange(spec.key,v);
@@ -979,6 +1007,8 @@ function Settings({cfg,setCfg,schema,shared,onSave,busy,toast,ask,user,projects,
 
     <ClusterSettings cfg={cfg} setT={setT} shared={shared} toast={toast} sorting={sorting&&cfg.run_network}/>
 
+    <OldProjectsSettings cfg={cfg} setT={setT}/>
+
     <details className="adv">
       <summary><span className="chev"><Chev s={14}/></span>Advanced settings — for whoever maintains the pipeline</summary>
       <div className="card" style={{marginTop:8}}><div className="card-b">
@@ -1047,7 +1077,8 @@ const pct=(a,b)=>b?Math.round(100*a/b):0;
 const WELL_OUT={complete:["finished","ok"],silent:["no activity","queue"],not_recorded:["not in the recording file","wait"],
   earlier:["analysed earlier","ok"],empty:["empty recording","wait"],
   failed:["problem","bad"],stopped:["stopped","bad"],running:["in progress","run"]};
-const RUN_SAY={done:["Done","ok"],failed:["Failed","bad"],interrupted:["Interrupted","wait"],held:["On hold","wait"],running:["Analysing","run"],
+const RUN_SAY={done:["Done","ok"],failed:["Failed","bad"],interrupted:["Interrupted","wait"],held:["On hold","wait"],
+  preempted:["Paused for someone's date","wait"],running:["Analysing","run"],
   dispatched:["Starting","queue"],queued:["In line","queue"],detected:["Found (test mode)","wait"]};
 const runSay=st=>RUN_SAY[st]||[st||"—","wait"];
 const jobName=j=>j==="activity"?"Activity scan":"Network analysis";
@@ -1145,7 +1176,7 @@ function HistoryTable({fixedLimit}){
         <option value="">Both analyses</option><option value="network">Network analysis</option><option value="activity">Activity scan</option></select>
       <select className="sel" value={f.status} onChange={e=>setF({...f,status:e.target.value})} aria-label="Outcome">
         <option value="">Any outcome</option><option value="done">Done</option><option value="failed">Failed</option>
-        <option value="interrupted">Interrupted</option><option value="held">On hold</option><option value="running,dispatched,queued">Running or starting</option></select>
+        <option value="interrupted">Interrupted</option><option value="held">On hold</option><option value="preempted">Paused for someone's date</option><option value="running,dispatched,queued">Running or starting</option></select>
       <span className="hint-s">{data.total} run{data.total===1?"":"s"}</span>
     </div>}
     {data.runs.length===0?<div className="hint" style={{padding:"10px 2px"}}>No runs match.</div>:
@@ -1161,6 +1192,131 @@ function HistoryTable({fixedLimit}){
     {!fixedLimit&&data.total>data.runs.length&&<div style={{marginTop:10}}>
       <button className="btn sm" onClick={()=>setLimit(l=>l+50)}>Show more</button></div>}
   </>);
+}
+
+/* ── Old projects tab ─────────────────────────────────────────────────── */
+const OLD_SAY={waiting:["Waiting","queue"],running:["Analysing","run"],paused:["Paused — goes first","wait"],
+  held:["On hold","wait"],done:["Done","ok"],failed:["Failed","bad"],nothing:["Nothing to analyse","wait"],
+  skipped:["On the watch list","wait"],gone:["Not on the sheet","wait"]};
+const oldSay=st=>OLD_SAY[st]||[st||"—","wait"];
+// The part of a NAS path a person recognises: the drive and below.
+const shortPath=p=>(p||"").replace(/^.*\/rbs_maxtwo_desktop\//,"");
+
+function OldProjects({user,toast,goSettings}){
+  const [s,setS]=useState(null);
+  const [list,setList]=useState(null);
+  const [f,setF]=useState({state:"",q:""});
+  const [limit,setLimit]=useState(100);
+  const [busy,setBusy]=useState(false);
+  const load=useCallback(()=>{if(!document.hidden)api("/api/backfill").then(setS).catch(()=>{});},[]);
+  const loadList=useCallback(()=>{
+    const q=new URLSearchParams({...f,limit:String(limit)}).toString();
+    api("/api/backfill/dates?"+q).then(setList).catch(()=>setList({total:0,dates:[]}));},[f,limit]);
+  useEffect(()=>{load();const t=setInterval(load,5000);return()=>clearInterval(t);},[load]);
+  useEffect(()=>{loadList();const t=setInterval(()=>{if(!document.hidden)loadList();},15000);return()=>clearInterval(t);},[loadList]);
+  const post=async(path,body,say)=>{setBusy(true);
+    try{const r=await api(path,{method:"POST",body:JSON.stringify(body||{})});if(say)toast(...say(r));load();loadList();}
+    catch(e){toast("Could not do that",e.message,"error");}finally{setBusy(false);}};
+  if(!s) return <div className="skel" style={{height:240}}/>;
+  const c=s.counts||{}, n=k=>c[k]||0, finished=n("done")+n("nothing");
+  const line=!s.enabled?["wait","Off. Turn it on in Settings to work through these dates when the bench is free."]
+    :s.paused_by?["wait",`Paused by ${s.paused_by} with Stop all. Nothing old starts until someone presses Carry on.`]
+    :s.status==="ready"?["ok",s.running.length?"Working through old dates. Anyone's date still goes first."
+                                          :"On. The next old date starts when a Network slot is free and no one's date is waiting."]
+    :["wait",`On, but not starting anything: ${s.status}.`];
+  const retry=paths=>post("/api/backfill/retry",{paths},r=>[`${r.requeued} date${r.requeued===1?"":"s"} back in line`,"They start again when the bench is free."]);
+  return (<div className="rise">
+    <div className="slots">
+      <span className={"dot "+line[0]}/>{line[1]}
+      <span style={{marginLeft:"auto",display:"flex",gap:8,flexWrap:"wrap"}}>
+        {s.paused_by&&<button className="btn sm ink" disabled={!user||busy} onClick={()=>post("/api/backfill/carry-on",{},()=>["Old projects carry on","The next one starts when the bench is free."])}>Carry on</button>}
+        <button className="btn sm" disabled={!user||busy||s.reading} onClick={()=>post("/api/backfill/read",{},r=>r.started?["Reading the master sheet","Listing every date takes a few minutes."]:["Already reading it",""])}>
+          <Again s={13}/> {s.reading?"Reading the sheet…":"Read the sheet again"}</button>
+        <button className="btn sm" onClick={goSettings}>Settings</button>
+      </span>
+    </div>
+
+    <div className="tally">
+      {[["done",finished,"Done",`of ${s.total} dates`],["wait",n("waiting")+n("paused"),"Waiting",n("paused")?`${n("paused")} paused`:"dates"],
+        ["run",n("running"),"Analysing","dates"],["bad",n("failed"),"Failed","dates"]].map(([k,v,l,sub])=>(
+        <div className="tal" key={k} data-k={k} data-on={v>0}>
+          <div className="tal-v">{v}</div><div className="tal-k">{l} <span className="hint-s">{sub}</span></div></div>))}
+    </div>
+    {s.total>0&&<div className="bar" style={{marginTop:-16,marginBottom:28}}><i style={{width:`${Math.max(1,Math.round(100*finished/s.total))}%`}}/></div>}
+
+    <div className="sec">
+      <div className="sec-h"><div className="sec-t">Running now</div>
+        <div className="sec-d">{s.running.length?"Old dates being analysed or paused for someone's date":"No old date is being analysed"}</div></div>
+      {s.running.length>0&&<div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th>
+        <th>Analysis</th><th>State</th><th>Note</th></tr></thead><tbody>
+        {s.running.map(r=>{const dt=prettyDate(r.date),{say,k}=jobInfo(r.status);return(
+          <tr key={r.key}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td>{prettyProject(r.project)}</td>
+            <td>{jobName(r.job)}</td><td><span className={"stamp "+k}>{say}</span></td>
+            <td className="hint-s">{r.detail||""}</td></tr>);})}
+      </tbody></table></div>}
+    </div>
+
+    {s.failed.length>0&&<div className="sec">
+      <div className="sec-h"><div className="sec-t">Failed</div>
+        <div className="sec-d">Not tried again by themselves. Fix the cause, then put them back in line.</div>
+        <button className="btn sm" style={{marginLeft:"auto"}} disabled={!user||busy} onClick={()=>retry(s.failed.map(d=>d.path))}>Try all again</button></div>
+      <div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th><th>Why</th><th/></tr></thead><tbody>
+        {s.failed.map(d=>{const dt=prettyDate(d.date);return(
+          <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td>
+            <td>{prettyProject(d.project)}<div className="hint-s mono">{shortPath(d.path)}</div></td>
+            <td className="hint-s">{d.detail}</td>
+            <td><button className="btn ghost sm" disabled={!user||busy} onClick={()=>retry([d.path])}>Try again</button></td></tr>);})}
+      </tbody></table></div>
+    </div>}
+
+    <div className="sec">
+      <div className="sec-h"><div className="sec-t">Next up</div><div className="sec-d">Paused dates first, then the oldest recordings</div></div>
+      {s.next.length===0?<div className="hint">{s.total?"Nothing left to start.":"No dates yet. The master sheet has not been read."}</div>:
+      <div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th><th>Folder</th><th>State</th></tr></thead><tbody>
+        {s.next.map(d=>{const dt=prettyDate(d.date),[say,k]=oldSay(d.state);return(
+          <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td>{prettyProject(d.project)}</td>
+            <td className="hint-s mono">{shortPath(d.path)}</td><td><span className={"stamp "+k}>{say}</span></td></tr>);})}
+      </tbody></table></div>}
+    </div>
+
+    <div className="sec">
+      <div className="sec-h"><div className="sec-t">Every date</div><div className="sec-d">Oldest first</div></div>
+      <div className="card"><div className="card-b">
+        <div className="filters">
+          <select className="sel" value={f.state} onChange={e=>{setLimit(100);setF({...f,state:e.target.value});}} aria-label="State">
+            <option value="">Any state</option>{Object.entries(OLD_SAY).map(([k,[l]])=><option key={k} value={k}>{l}{c[k]?` (${c[k]})`:""}</option>)}</select>
+          <input className="inp" style={{maxWidth:260}} placeholder="Find a project or folder" value={f.q}
+                 onChange={e=>{setLimit(100);setF({...f,q:e.target.value});}} aria-label="Find a project or folder"/>
+          <span className="hint-s">{list?`${list.total} date${list.total===1?"":"s"}`:"…"}</span>
+        </div>
+        {!list?<div className="skel" style={{height:120}}/>:list.dates.length===0?<div className="hint" style={{padding:"10px 2px"}}>No dates match.</div>:
+        <div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th><th>Folder</th><th>State</th><th>Note</th></tr></thead><tbody>
+          {list.dates.map(d=>{const dt=prettyDate(d.date),[say,k]=oldSay(d.state);return(
+            <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td>{prettyProject(d.project)}</td>
+              <td className="hint-s mono">{shortPath(d.path)}</td><td><span className={"stamp "+k}>{say}</span></td>
+              <td className="hint-s">{d.detail||""}{d.finished&&d.state!=="waiting"?` · ${ago(d.finished)}`:""}</td></tr>);})}
+        </tbody></table></div>}
+        {list&&list.total>list.dates.length&&<div style={{marginTop:10}}>
+          <button className="btn sm" onClick={()=>setLimit(l=>l+200)}>Show more</button></div>}
+      </div></div>
+    </div>
+
+    <div className="sec">
+      <div className="sec-h"><div className="sec-t">The master sheet</div>
+        <div className="sec-d">{s.last_read?`Read ${ago(s.last_read)}: ${s.maxtwo_rows} MaxTwo rows of ${s.sheet_rows}`:"Not read yet"}</div></div>
+      <div className="card"><div className="card-b">
+        <div className="hint-s mono" style={{marginBottom:8}}>{s.sheet}</div>
+        {s.read_error&&<Callout kind="red" icon={<Alert s={17}/>}>Could not read it: {s.read_error}</Callout>}
+        {s.rows_without_dates.length>0&&<details className="adv">
+          <summary><span className="chev"><Chev s={14}/></span>{s.rows_without_dates.length} row{s.rows_without_dates.length===1?"":"s"} with no dates to analyse</summary>
+          <div className="tw" style={{marginTop:8}}><table className="tbl"><thead><tr><th>Name on the sheet</th><th>Folder</th><th>Why</th></tr></thead><tbody>
+            {s.rows_without_dates.map(r=><tr key={r.name+r.folder}><td>{r.name}</td>
+              <td className="hint-s mono">{shortPath(r.folder)||r.raw}</td><td className="hint-s">{r.note}</td></tr>)}
+          </tbody></table></div></details>}
+        <div className="hint-s" style={{marginTop:8}}>MaxOne computers' rows are left out. Copies of a project on two drives are analysed once.</div>
+      </div></div>
+    </div>
+  </div>);
 }
 
 function Dashboard({user,goSettings,toast}){
@@ -1258,8 +1414,8 @@ function RunDetail({id,onLog,onBack}){
   const [showAll,setShowAll]=useState(false);
   useEffect(()=>{let t;setD(null);setErr("");
     const load=()=>api("/api/history/"+id).then(x=>{setD(x);
-      if(!["done","failed","interrupted","detected","held"].includes(x.status)&&!t)t=setInterval(()=>{if(!document.hidden)load();},5000);
-      else if(["done","failed","interrupted","detected","held"].includes(x.status)&&t){clearInterval(t);t=null;}})
+      if(!["done","failed","interrupted","detected","held","preempted"].includes(x.status)&&!t)t=setInterval(()=>{if(!document.hidden)load();},5000);
+      else if(["done","failed","interrupted","detected","held","preempted"].includes(x.status)&&t){clearInterval(t);t=null;}})
       .catch(e=>setErr(e.message));
     load();return()=>t&&clearInterval(t);},[id]);
   if(err) return <div className="rise"><button className="btn sm" onClick={onBack}>← Back</button>
@@ -1288,7 +1444,7 @@ function RunDetail({id,onLog,onBack}){
       <div className="tal"><div className="tal-k">Started by</div><div className="rd-v">{d.started_by||"—"}</div>
         {d.created&&<div className="hint-s">{whenStarted(d.created)}{d.started_by_email?` · ${d.started_by_email}`:""}</div>}</div>
       <div className="tal"><div className="tal-k">Started</div><div className="rd-v">{d.started_at?ago(d.started_at):"—"}</div></div>
-      <div className="tal"><div className="tal-k">{["done","failed","interrupted","held"].includes(d.status)?"Took":"Running for"}</div><div className="rd-v">{d.elapsed_s!=null?dur(d.elapsed_s):"—"}</div></div>
+      <div className="tal"><div className="tal-k">{["done","failed","interrupted","held","preempted"].includes(d.status)?"Took":"Running for"}</div><div className="rd-v">{d.elapsed_s!=null?dur(d.elapsed_s):"—"}</div></div>
       <div className="tal"><div className="tal-k">Finished</div><div className="rd-v">{d.completed_at?ago(d.completed_at):"not yet"}</div></div>
       <div className="tal"><div className="tal-k">Wells</div><div className="rd-v">{d.job==="network"?
         `${(ls.counts||{}).complete||0} finished${(ls.counts||{}).earlier?` · ${ls.counts.earlier} analysed earlier`:""}${(ls.counts||{}).empty?` · ${ls.counts.empty} empty`:""}${probs.length?` · ${probs.length} problem${probs.length===1?"":"s"}`:""}`:((ls.summary||{}).wells??"—")}</div></div>
@@ -1297,7 +1453,7 @@ function RunDetail({id,onLog,onBack}){
     {d.error&&<div style={{marginBottom:18}}><Callout kind="red" icon={<Alert s={17}/>}><b>What went wrong:</b> {d.error}</Callout></div>}
     {d.live_detail&&<div style={{marginBottom:18}}><Callout kind="blue">{d.live_detail}</Callout></div>}
 
-    {d.job==="network"&&!["done","failed","interrupted","held"].includes(d.status)&&<div className="sec">
+    {d.job==="network"&&!["done","failed","interrupted","held","preempted"].includes(d.status)&&<div className="sec">
       <div className="sec-h"><div className="sec-t">Progress</div></div>
       <div className="card"><div className="card-b">
         <div className="bar" style={{height:10}}><i style={{width:`${p.fraction?Math.round(100*p.fraction):3}%`}}/></div>
@@ -1379,7 +1535,7 @@ function App({user,onSignOut}){
   const [cfg,setCfg]=useState(null);
   const [status,setStatus]=useState(null);
   const [fatal,setFatal]=useState("");
-  const VIEWS=["dashboard","progress","add","reports","settings"];
+  const VIEWS=["dashboard","progress","add","reports","old","settings"];
   const [tab,setTab]=useState(()=>{const h=location.hash.slice(1);
     if(VIEWS.includes(h))return h;
     try{const t=localStorage.getItem("mea-tab");return VIEWS.includes(t)?t:"dashboard";}catch(e){return"dashboard";}});
@@ -1491,7 +1647,7 @@ function App({user,onSignOut}){
   const projects=status?.projects||cfg.watch_dirs||[];
   const watchingN=projects.filter(p=>!p.paused).length;
   const tally={
-    wait:folders.filter(f=>["dispatched","waiting","interrupted","detected","held"].includes(folderState(f.jobs))).length,
+    wait:folders.filter(f=>["dispatched","waiting","interrupted","detected","held","preempted"].includes(folderState(f.jobs))).length,
     run:folders.filter(f=>folderState(f.jobs)==="running").length,
     done:folders.filter(f=>folderState(f.jobs)==="done").length,
     bad:folders.filter(f=>folderState(f.jobs)==="failed").length,
@@ -1510,6 +1666,8 @@ function App({user,onSignOut}){
     stage_min_free_gb:Number(cfg.stage_min_free_gb)||200,copy_input_first:!!cfg.copy_input_first,dry_run:!!cfg.dry_run,
     ai_requirements:cfg.ai_requirements||"",auto_handoff:cfg.auto_handoff!==false,
     nwb_convert:!!cfg.nwb_convert,nwb_python:cfg.nwb_python||"",nwb_compression:cfg.nwb_compression||"gzip",
+    backfill_enabled:!!cfg.backfill_enabled,backfill_sheet:cfg.backfill_sheet||"",
+    backfill_min_free_gb:Number(cfg.backfill_min_free_gb??1000),
     ...("executor" in cfg?{executor:cfg.executor||"local",slurm_nodes:(cfg.slurm_nodes||[]).filter(n=>(n.node||"").trim()),
       slurm_nas_here:cfg.slurm_nas_here||"",slurm_cpus:Number(cfg.slurm_cpus)||8,slurm_mem_gb:Number(cfg.slurm_mem_gb)||32,
       slurm_hours:Number(cfg.slurm_hours)||24,slurm_max_jobs:Number(cfg.slurm_max_jobs)||1,slurm_gpu_node:cfg.slurm_gpu_node||""}:{}),
@@ -1608,7 +1766,7 @@ function App({user,onSignOut}){
 
   const openLogPath=(path,title)=>{const l={path,title,lines:[]};setLog(l);loadLog(l);};
   const pickTab=k=>{setRunId(null);setTab(k);history.pushState(null,"","#"+k);};
-  const TABS=[["dashboard","Dashboard"],["progress","Progress",folders.length],["add","Add recordings"],["reports","AI report",Object.keys(reports).length],["settings","Settings"]];
+  const TABS=[["dashboard","Dashboard"],["progress","Progress",folders.length],["add","Add recordings"],["reports","AI report",Object.keys(reports).length],["old","Old projects"],["settings","Settings"]];
   return (
     <div className="wrap">
       <h1 className="sr">MEA Bench — analysis control</h1>
@@ -1659,6 +1817,7 @@ function App({user,onSignOut}){
       </>}
       {!runId&&tab==="add"&&<AddRecordings projects={projects} toast={toast} ask={ask} onQueued={()=>{refresh(true);setTab("progress");}}/>}
       {!runId&&tab==="reports"&&<AiReport cfg={cfg} reports={reports} toast={toast}/>}
+      {!runId&&tab==="old"&&<OldProjects user={user} toast={toast} goSettings={()=>setTab("settings")}/>}
       {!runId&&tab==="settings"&&<Settings cfg={cfg} setCfg={setCfg} schema={schema} shared={active>0||inLine} onSave={save} busy={busy} toast={toast}
                                             ask={ask} user={user} projects={projects} watching={watching} onProjects={()=>refresh(true)}/>}
 

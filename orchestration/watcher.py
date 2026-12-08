@@ -315,6 +315,16 @@ class JobConfig:
     # "gzip" (portable: DANDI and any reader) or "maxwell" (needs MaxWell's plugin).
     nwb_compression: str = "gzip"
 
+    # --- Old projects -------------------------------------------------------
+    # Work through every date on the lab's master sheet whenever the bench is
+    # free (backfill.py): oldest first, Network and Activity scan, spike
+    # detection only, behind everyone and stopped for anyone. Off until
+    # someone turns it on.
+    backfill_enabled: bool = False
+    backfill_sheet: str = "/mnt/benshalom-nas/raw_data/MaxTwo_Project_Master_Sheet_VERIFIED.xlsx"
+    # No old date starts while the results disk has less than this free.
+    backfill_min_free_gb: float = 1000.0
+
     def __post_init__(self) -> None:
         self.watch_dirs = [dict(e) for e in self.watch_dirs or [] if e.get("path")]
         self.slurm_nodes = [slurm_backend.clean_node(n) for n in self.slurm_nodes or []
@@ -1029,7 +1039,8 @@ class Watcher:
         self._stop = threading.Event()
         self._halt = threading.Event()
         # Runs to end one by one: key -> "held" (taken off the queue, kept for
-        # later) or "stopped" (Stop all). _halt is for the server shutting
+        # later), "preempted" (an old project making room for a person's run;
+        # started again later) or "stopped" (Stop all). _halt is for the server shutting
         # down; it stays set until the next start, so using it for Stop all
         # also cancelled anything queued by hand afterwards.
         self._cancel: dict[str, str] = {}
@@ -1048,6 +1059,10 @@ class Watcher:
         # Priority runs: in line ahead of every regular run, first come first
         # served among themselves. Nothing running is stopped for them.
         self._priority: set[str] = set()
+        # Old projects from the master sheet (backfill.py): behind every
+        # person's run, and stopped ("preempted") when a person's run is
+        # waiting for their slot.
+        self._backfill: set[str] = set()
         self._line_cv = threading.Condition()
         self._active: dict[str, int] = {JOB_NETWORK: 0, JOB_ACTIVITY: 0}
         self._preexisting: set[str] = set()
@@ -1123,13 +1138,18 @@ class Watcher:
 
     @staticmethod
     def _make_slots(cfg: JobConfig) -> dict[str, threading.Semaphore]:
-        return {
+        sizes = {
             # On the cluster, Slurm decides where; this caps how many dates
             # are handed to it at once.
-            JOB_NETWORK: threading.Semaphore(max(1, cfg.slurm_max_jobs if cfg.on_cluster(JOB_NETWORK)
-                                                 else cfg.max_concurrent_network)),
-            JOB_ACTIVITY: threading.Semaphore(max(1, cfg.max_concurrent_activity)),
+            JOB_NETWORK: max(1, cfg.slurm_max_jobs if cfg.on_cluster(JOB_NETWORK)
+                             else cfg.max_concurrent_network),
+            JOB_ACTIVITY: max(1, cfg.max_concurrent_activity),
         }
+        slots = {}
+        for job, n in sizes.items():
+            slots[job] = threading.Semaphore(n)
+            slots[job].size = n           # how many slots_in_use() counts from
+        return slots
 
     def apply_config(self, cfg: JobConfig) -> None:
         """Take new settings without stopping anything.
@@ -1457,6 +1477,8 @@ class Watcher:
         return {"cancelled": len(in_flight), "runs": in_flight}
 
     HELD_DETAIL = "on hold — taken off the queue by hand"
+    PREEMPTED_DETAIL = ("paused to make room for someone's date; it carries on later, "
+                        "keeping the wells it finished")
 
     def hold(self, keys: Optional[list[str]] = None) -> dict:
         """Take runs off the queue and keep them for later.
@@ -1481,7 +1503,7 @@ class Watcher:
             elif status in ("dispatched", "queued"):
                 self._cancel[key] = "held"
                 removed.append(key)
-            elif status in ("interrupted", "waiting"):
+            elif status in ("interrupted", "waiting", "preempted"):
                 self.state.update(key, status="held", completed_at=_now(),
                                   detail=self.HELD_DETAIL, error=None)
                 held.append(key)
@@ -1986,10 +2008,11 @@ class Watcher:
 
     def dispatch(self, run_dir: Path, job: str = JOB_NETWORK, detail: str = "",
                  user: Optional[dict] = None, priority: bool = False,
-                 redo: bool = False) -> None:
+                 redo: bool = False, backfill: bool = False) -> None:
         """Start one analysis of one folder. `user` started it by hand; a
         date the scan loop found is started by whoever is watching. `redo`:
-        every well from the beginning, not only the ones not finished yet."""
+        every well from the beginning, not only the ones not finished yet.
+        `backfill`: an old project from the master sheet, behind everyone."""
         # The settings this date runs with, whatever is saved after this.
         own_cfg = copy.deepcopy(self.cfg)
         key = self.state_key(run_dir.resolve(), job)
@@ -2003,6 +2026,12 @@ class Watcher:
             # The pipeline's own --force-restart, for this date only.
             # well_gate.py stands aside for it.
             own_cfg.driver_options = {**own_cfg.driver_options, "force_restart": True}
+        backfill = backfill and not priority
+        if backfill:
+            # Old projects always run spike detection only, cleaning up as
+            # they go, whatever the Settings page says.
+            own_cfg.driver_options = {**own_cfg.driver_options, "skip_spikesorting": True,
+                                      "clean_up": True, "force_restart": False}
         who = self._who(user or self._project_owner(run_dir) or self.watch_owner)
 
         # Do not spend a dispatch on an interpreter that cannot import the
@@ -2021,20 +2050,24 @@ class Watcher:
                 self.on_event("failed", {"run": run_dir.name, "job": job, "error": msg})
                 self._ended_early(key)
                 return
-        cmd = (self.with_cfg(own_cfg, self.build_command, run_dir, job) if redo
+        cmd = (self.with_cfg(own_cfg, self.build_command, run_dir, job) if redo or backfill
                else self.build_command(run_dir, job))
         printable = " ".join(shlex.quote(c) for c in cmd)
         LOG.info("Dispatching %s [%s]:\n    %s", run_dir.name, label, printable)
 
         common = {"job": job, "job_label": label, "run": run_dir.name,
                   "command": printable, "detail": detail, "priority": bool(priority),
-                  "redo": redo,
+                  "redo": redo, "backfill": backfill,
                   "output_dir": self.cfg.result_dir_for(run_dir, job), **who}
         with self._line_cv:
             if priority:
                 self._priority.add(key)
             else:
                 self._priority.discard(key)
+            if backfill:
+                self._backfill.add(key)
+            else:
+                self._backfill.discard(key)
 
         if self.cfg.dry_run:
             self.state.update(key, status="detected", detected_at=_now(), **{
@@ -2509,6 +2542,12 @@ class Watcher:
                 return -1, ("taken off the queue by hand while running. Finished wells "
                             "kept their checkpoints, so resuming repeats only the well "
                             "in flight.")
+            if self._cancel.get(key) == "preempted":
+                LOG.warning("%s [%s] making room for someone's date — ending pid %s",
+                            run_name, label, proc.pid)
+                self._kill_tree(proc)
+                return -1, ("paused to make room for someone's date. Finished wells kept "
+                            "their results, so carrying on repeats only the well in flight.")
             if self._halt.is_set() or self._cancel.get(key) == "stopped":
                 LOG.warning("%s [%s] shutting down — ending pid %s",
                             run_name, label, proc.pid)
@@ -2911,15 +2950,18 @@ class Watcher:
             self._place_in_line(self._line.setdefault(job, []), key)
 
     def _place_in_line(self, line: list[str], key: str) -> None:
-        """Put `key` in line: a regular run at the back, a priority run behind
-        the priority runs already waiting. Called holding _line_cv."""
+        """Put `key` in line: a priority run behind the priority runs already
+        waiting, a regular run behind the regular ones, an old project at the
+        very back. Called holding _line_cv."""
         if key in line:
             return
         if key in self._priority:
             at = next((i for i, k in enumerate(line) if k not in self._priority), len(line))
-            line.insert(at, key)
+        elif key in self._backfill:
+            at = len(line)
         else:
-            line.append(key)
+            at = next((i for i, k in enumerate(line) if k in self._backfill), len(line))
+        line.insert(at, key)
 
     def set_priority(self, keys: list[str], on: bool) -> list[str]:
         """Make waiting runs priority (or regular again) and move them in
@@ -2935,14 +2977,57 @@ class Watcher:
                 line.remove(key)
                 if on:
                     self._priority.add(key)
+                    # Moved up by a person: no longer an old project waiting
+                    # its turn, and not to be stopped for anyone.
+                    self._backfill.discard(key)
                 else:
                     self._priority.discard(key)
                 self._place_in_line(line, key)
                 changed.append(key)
             self._line_cv.notify_all()
         for key in changed:
-            self.state.update(key, priority=on)
+            self.state.update(key, priority=on, **({"backfill": False} if on else {}))
         return changed
+
+    # -- old projects (backfill.py) ------------------------------------------ #
+    def line_now(self, job: str) -> list[str]:
+        """The runs waiting for a slot, first to start first."""
+        with self._line_cv:
+            return list(self._line.get(job, []))
+
+    def is_backfill(self, key: str) -> bool:
+        return key in self._backfill
+
+    def slots_in_use(self, job: str) -> int:
+        """Slots taken, counting a job in its GPU cool-down: it holds its slot
+        before it counts as running."""
+        slot = self._slots.get(job)
+        if slot is not None and hasattr(slot, "size"):
+            return max(0, slot.size - slot._value)   # threading.Semaphore keeps its count here
+        with self._active_lock:
+            return self._active.get(job, 0)
+
+    def preempt(self, key: str) -> bool:
+        """Stop an old project's run so a person's run can have its slot.
+
+        It ends as "preempted", not failed, and backfill.py starts it again
+        later. As with a hold, only the well in flight is lost: finished wells
+        keep their results, and well_gate.py skips them when it carries on.
+        False when there is nothing to stop (not an old project, not waiting
+        or running, or already being stopped).
+        """
+        if key not in self._backfill or key in self._cancel:
+            return False
+        if self.state.status(key) not in ("dispatched", "queued", "running"):
+            return False
+        self._cancel[key] = "preempted"
+        folder, job = key.rsplit("::", 1)
+        LOG.warning("%s [%s] paused to make room for someone's date", Path(folder).name,
+                    JOB_LABELS.get(job, job))
+        return True
+
+    def being_preempted(self) -> list[str]:
+        return [k for k, why in list(self._cancel.items()) if why == "preempted"]
 
     def _leave_line(self, job: str, key: str) -> None:
         with self._line_cv:
@@ -3220,6 +3305,14 @@ class Watcher:
                               duration_s=round(time.time() - started, 1))
             LOG.warning("%s [%s] stopped and put on hold", run_dir.name, label)
             self.on_event("held", {"run": run_dir.name, "job": job})
+            return
+        if stall and self._cancel.get(key) == "preempted":
+            self.state.update(key, status="preempted", completed_at=_now(), returncode=rc,
+                              error=None, detail=self.PREEMPTED_DETAIL,
+                              duration_s=round(time.time() - started, 1))
+            LOG.warning("%s [%s] paused for someone's date; it carries on later",
+                        run_dir.name, label)
+            self.on_event("preempted", {"run": run_dir.name, "job": job})
             return
         if stall:
             self.state.update(key, status="failed", completed_at=_now(),
@@ -3649,10 +3742,13 @@ class Watcher:
         if outcome == "held":
             self.state.update(key, status="held", completed_at=_now(),
                               detail=self.HELD_DETAIL, error=None)
+        elif outcome == "preempted":
+            self.state.update(key, status="preempted", completed_at=_now(),
+                              detail=self.PREEMPTED_DETAIL, error=None)
         else:
             self.state.update(key, status="failed", completed_at=_now(),
                               error="cancelled — stopped by hand before it started")
-        self.on_event("held" if outcome == "held" else "failed",
+        self.on_event(outcome if outcome in ("held", "preempted") else "failed",
                       {"run": Path(key.split("::")[0]).name})
         self._ended_early(key)
         return True
@@ -3787,7 +3883,7 @@ class Watcher:
                 gone = bool(prev) and not prev["output_exists"]
                 # Held, interrupted or waiting: this is the date's own unfinished
                 # run being continued (Resume), not a repeat of an earlier one.
-                resuming = status in ("held", "interrupted", "waiting")
+                resuming = status in ("held", "interrupted", "waiting", "preempted")
                 if prev and not gone and not rerun and not resuming:
                     skipped.append({"path": str(d), "job": job, "previous": prev,
                                     "reason": self._say_previous(prev)})
@@ -3889,6 +3985,11 @@ class Watcher:
     def snapshot(self) -> dict[str, Any]:
         runs = []
         for key, entry in self.state.all().items():
+            # Old projects number in the thousands: once finished they are
+            # listed on the Old projects page and in the run history, and
+            # Progress keeps to what is running, waiting or paused.
+            if entry.get("backfill") and entry.get("status") in ("done", "failed"):
+                continue
             folder = key.split("::")[0]
             job = entry.get("job", JOB_NETWORK)
             runs.append({
