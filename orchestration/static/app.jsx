@@ -102,7 +102,7 @@ function plainNote(job){
   let m=/(\d+) of (\d+) well subprocess\(es\) failed/.exec(d);
   if(m) return {t:`${m[2]-m[1]} of ${m[2]} wells finished · ${m[1]} had problems`,k:"warn"};
   if(job.status==="held")return{t:"Taken off the queue — press Resume to analyse it",k:""};
-  if(job.status==="preempted")return{t:"An old project, paused to make room for someone's date. It carries on by itself, keeping the wells it finished.",k:""};
+  if(job.status==="preempted")return{t:"A Master Sheet date, paused to make room for someone's date. It carries on by itself, keeping the wells it finished.",k:""};
   if(job.status==="failed"){
     if(/cancelled/i.test(e))return{t:"Stopped by hand — press “Analyse again” to redo it.",k:"bad"};
     if(/GPU is not usable/i.test(e))return{t:"The graphics card was not available.",k:"bad"};
@@ -894,11 +894,11 @@ function OldProjectsSettings({cfg,setT}){
   const on=!!cfg.backfill_enabled;
   return (
     <div className="sec">
-      <div className="sec-h"><div className="sec-t">Old projects</div>
+      <div className="sec-h"><div className="sec-t">Master Sheet</div>
         <div className="sec-d">Analyse every date on the lab's master sheet, oldest first, whenever the bench is free</div></div>
       <div className="card"><div className="card-b">
         <Switch id="bf-on" checked={on} onChange={v=>setT("backfill_enabled",v)}
-                label="Analyse old projects when nobody needs the bench"
+                label="Analyse the Master Sheet's dates when nobody needs the bench"
                 hint={on?"On: when a Network slot is free and no one's date is waiting, the oldest date not yet analysed starts. Network analysis and Activity scan, without spike sorting. Anyone's date goes first: an old date in its way stops, and carries on later from where it was.":
                   "Off: only dates people add or watch are analysed."}/>
         <div className="row2" style={{marginTop:12}}>
@@ -1197,10 +1197,49 @@ function HistoryTable({fixedLimit}){
 /* ── Old projects tab ─────────────────────────────────────────────────── */
 const OLD_SAY={waiting:["Waiting","queue"],running:["Analysing","run"],paused:["Paused — goes first","wait"],
   held:["On hold","wait"],done:["Done","ok"],failed:["Failed","bad"],nothing:["Nothing to analyse","wait"],
-  skipped:["On the watch list","wait"],gone:["Not on the sheet","wait"]};
+  skipped:["On the watch list","wait"],left_out:["Left out","wait"],gone:["Not on the sheet","wait"]};
 const oldSay=st=>OLD_SAY[st]||[st||"—","wait"];
 // The part of a NAS path a person recognises: the drive and below.
 const shortPath=p=>(p||"").replace(/^.*\/rbs_maxtwo_desktop\//,"");
+
+// Every project on the sheet, with buttons to do it first or leave it out.
+function SheetProjects({user,toast,onChange}){
+  const [d,setD]=useState(null),[q,setQ]=useState(""),[busy,setBusy]=useState(false),[all,setAll]=useState(false);
+  const load=useCallback(()=>api("/api/backfill/projects").then(setD).catch(()=>setD({projects:[]})),[]);
+  useEffect(()=>{load();const t=setInterval(()=>{if(!document.hidden)load();},30000);return()=>clearInterval(t);},[load]);
+  const set=async(name,order)=>{setBusy(true);
+    try{await api("/api/backfill/project",{method:"POST",body:JSON.stringify({name,order})});load();onChange();
+      toast({first:`${name} goes first`,skip:`${name} is left out`,normal:`${name} is back in its place`}[order],
+        {first:"Its dates start before other old dates. People's dates still go before it.",
+         skip:"Its dates are not analysed. Dates already analysed keep their results.",normal:"Oldest dates first, as before."}[order]);}
+    catch(e){toast("Could not do that",e.message,"error");}finally{setBusy(false);}};
+  if(!d) return <div className="skel" style={{height:120}}/>;
+  const ql=q.trim().toLowerCase();
+  const rows=d.projects.filter(p=>!ql||p.name.toLowerCase().includes(ql)||p.folders.some(f=>f.toLowerCase().includes(ql)));
+  const shown=all||ql?rows:rows.filter(p=>p.order!=="normal").concat(rows.filter(p=>p.order==="normal")).slice(0,25);
+  return (<>
+    <div className="filters">
+      <input className="inp" style={{maxWidth:300}} placeholder="Find a project on the sheet" value={q}
+             onChange={e=>setQ(e.target.value)} aria-label="Find a project on the sheet"/>
+      <span className="hint-s">{rows.length} project{rows.length===1?"":"s"}</span>
+    </div>
+    <div className="tw"><table className="tbl"><thead><tr><th>Project on the sheet</th><th>Folder</th>
+      <th className="n">Done</th><th>Order</th><th/></tr></thead><tbody>
+      {shown.map(p=>{const c=p.counts||{},done=(c.done||0)+(c.nothing||0);return(
+        <tr key={p.name}><td><b>{p.name}</b></td>
+          <td className="hint-s mono">{p.folders.map(shortPath).join(" · ")||"—"}</td>
+          <td className="n">{p.dates?`${done} of ${p.dates}`:"no dates"}</td>
+          <td>{p.order==="first"?<span className="stamp run">Done first</span>:p.order==="skip"?<span className="stamp wait">Left out</span>:<span className="hint-s">Oldest first</span>}</td>
+          <td style={{whiteSpace:"nowrap",textAlign:"right"}}>
+            {p.order!=="normal"?<button className="btn ghost sm" disabled={!user||busy} onClick={()=>set(p.name,"normal")}>Back in order</button>:<>
+              <button className="btn ghost sm" disabled={!user||busy||!p.dates} onClick={()=>set(p.name,"first")}>Do first</button>
+              <button className="btn ghost sm" disabled={!user||busy} onClick={()=>set(p.name,"skip")}>Leave out</button></>}
+          </td></tr>);})}
+    </tbody></table></div>
+    {!all&&!ql&&rows.length>shown.length&&<div style={{marginTop:10}}>
+      <button className="btn sm" onClick={()=>setAll(true)}>Show all {rows.length}</button></div>}
+  </>);
+}
 
 function OldProjects({user,toast,goSettings}){
   const [s,setS]=useState(null);
@@ -1229,7 +1268,7 @@ function OldProjects({user,toast,goSettings}){
     <div className="slots">
       <span className={"dot "+line[0]}/>{line[1]}
       <span style={{marginLeft:"auto",display:"flex",gap:8,flexWrap:"wrap"}}>
-        {s.paused_by&&<button className="btn sm ink" disabled={!user||busy} onClick={()=>post("/api/backfill/carry-on",{},()=>["Old projects carry on","The next one starts when the bench is free."])}>Carry on</button>}
+        {s.paused_by&&<button className="btn sm ink" disabled={!user||busy} onClick={()=>post("/api/backfill/carry-on",{},()=>["The Master Sheet carries on","The next one starts when the bench is free."])}>Carry on</button>}
         <button className="btn sm" disabled={!user||busy||s.reading} onClick={()=>post("/api/backfill/read",{},r=>r.started?["Reading the master sheet","Listing every date takes a few minutes."]:["Already reading it",""])}>
           <Again s={13}/> {s.reading?"Reading the sheet…":"Read the sheet again"}</button>
         <button className="btn sm" onClick={goSettings}>Settings</button>
@@ -1243,6 +1282,9 @@ function OldProjects({user,toast,goSettings}){
           <div className="tal-v">{v}</div><div className="tal-k">{l} <span className="hint-s">{sub}</span></div></div>))}
     </div>
     {s.total>0&&<div className="bar" style={{marginTop:-16,marginBottom:28}}><i style={{width:`${Math.max(1,Math.round(100*finished/s.total))}%`}}/></div>}
+    {((s.first||[]).length>0||(s.skip||[]).length>0)&&<div className="hint" style={{marginTop:-14,marginBottom:24}}>
+      {(s.first||[]).length>0&&<div><b>Done first:</b> {s.first.join(", ")}</div>}
+      {(s.skip||[]).length>0&&<div><b>Left out:</b> {s.skip.join(", ")}</div>}</div>}
 
     <div className="sec">
       <div className="sec-h"><div className="sec-t">Running now</div>
@@ -1270,13 +1312,19 @@ function OldProjects({user,toast,goSettings}){
     </div>}
 
     <div className="sec">
-      <div className="sec-h"><div className="sec-t">Next up</div><div className="sec-d">Paused dates first, then the oldest recordings</div></div>
+      <div className="sec-h"><div className="sec-t">Next up</div><div className="sec-d">Projects marked "Do first", then paused dates, then the oldest recordings</div></div>
       {s.next.length===0?<div className="hint">{s.total?"Nothing left to start.":"No dates yet. The master sheet has not been read."}</div>:
       <div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th><th>Folder</th><th>State</th></tr></thead><tbody>
         {s.next.map(d=>{const dt=prettyDate(d.date),[say,k]=oldSay(d.state);return(
           <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td>{prettyProject(d.project)}</td>
             <td className="hint-s mono">{shortPath(d.path)}</td><td><span className={"stamp "+k}>{say}</span></td></tr>);})}
       </tbody></table></div>}
+    </div>
+
+    <div className="sec">
+      <div className="sec-h"><div className="sec-t">Projects on the sheet</div>
+        <div className="sec-d">Do a project first, or leave it out. People's dates always go before old ones.</div></div>
+      <div className="card"><div className="card-b"><SheetProjects user={user} toast={toast} onChange={()=>{load();loadList();}}/></div></div>
     </div>
 
     <div className="sec">
@@ -1319,7 +1367,40 @@ function OldProjects({user,toast,goSettings}){
   </div>);
 }
 
-function Dashboard({user,goSettings,toast}){
+// The Master Sheet on the Dashboard, apart from people's runs.
+function MasterSheetBrief({m,goMaster}){
+  if(!m) return null;
+  const c=m.counts||{}, n=k=>c[k]||0, done=n("done")+n("nothing");
+  const ok=m.enabled&&!m.paused_by&&m.status==="ready";
+  const say=!m.enabled?"Off. Turn it on in Settings to analyse the sheet's dates when the bench is free."
+    :m.paused_by?`Paused by ${m.paused_by} with Stop all.`
+    :ok?(m.running.length?"Working through the sheet's dates. Anyone's date still goes first."
+                          :"On. The next date starts when a Network slot is free and no one's date is waiting.")
+    :`On, but not starting anything: ${m.status}.`;
+  const first=new Set(m.first||[]);
+  return (<div className="sec">
+    <div className="sec-h"><div className="sec-t">Master Sheet</div>
+      <div className="sec-d">Old projects from the lab's master sheet, analysed when nobody needs the bench</div>
+      <button className="btn sm" style={{marginLeft:"auto"}} onClick={goMaster}>Open the Master Sheet</button></div>
+    <div className="card"><div className="card-b">
+      <div style={{display:"flex",alignItems:"center",gap:9,flexWrap:"wrap",fontWeight:500}}>
+        <span className={"dot "+(ok?"ok":"wait")}/>{say}
+        <span className="hint-s">{done} of {m.total} dates done{n("failed")?` · ${n("failed")} failed`:""}{n("left_out")?` · ${n("left_out")} left out`:""}</span></div>
+      {m.total>0&&<div className="bar" style={{margin:"12px 0 4px"}}><i style={{width:`${Math.max(1,Math.round(100*done/m.total))}%`}}/></div>}
+      {m.running.length>0&&<div className="runcards" style={{marginTop:14}}>{m.running.map(r=><RunCard key={r.id} r={r}/>)}</div>}
+      {m.paused.length>0&&<div className="hint" style={{marginTop:12}}><b>Paused for someone's date:</b> {m.paused.map(p=>
+        `${prettyProject(p.project)} ${prettyDate(p.date).big} ${prettyDate(p.date).year}`).join(", ")}. They carry on by themselves.</div>}
+      {m.next.length>0&&<><div className="sub-h" style={{marginTop:14}}>Next up</div>
+        <div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th><th/></tr></thead><tbody>
+          {m.next.map(d=>{const dt=prettyDate(d.date);return(
+            <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td>{prettyProject(d.project)}</td>
+              <td>{first.has(d.sheet_name)?<span className="stamp run">Done first</span>:d.state==="paused"?<span className="stamp wait">Paused</span>:null}</td></tr>);})}
+        </tbody></table></div></>}
+    </div></div>
+  </div>);
+}
+
+function Dashboard({user,goSettings,goMaster,toast}){
   const [ov,setOv]=useState(null);
   const [sys,setSys]=useState(null);
   const [busy,setBusy]=useState(false);
@@ -1369,9 +1450,11 @@ function Dashboard({user,goSettings,toast}){
 
     <div className="sec">
       <div className="sec-h"><div className="sec-t">Running now</div>
-        <div className="sec-d">{ov.running.length?"Click a run for its wells, steps and log":"Nothing is analysing at the moment"}</div></div>
+        <div className="sec-d">{ov.running.length?"People's dates. Click a run for its wells, steps and log":"No one's date is being analysed at the moment"}</div></div>
       {ov.running.length>0&&<div className="runcards">{ov.running.map(r=><RunCard key={r.id} r={r}/>)}</div>}
     </div>
+
+    <MasterSheetBrief m={ov.master} goMaster={goMaster}/>
 
     <div className="sec">
       <div className="sec-h"><div className="sec-t">The computer</div><div className="sec-d">Updates every few seconds</div></div>
@@ -1766,7 +1849,7 @@ function App({user,onSignOut}){
 
   const openLogPath=(path,title)=>{const l={path,title,lines:[]};setLog(l);loadLog(l);};
   const pickTab=k=>{setRunId(null);setTab(k);history.pushState(null,"","#"+k);};
-  const TABS=[["dashboard","Dashboard"],["progress","Progress",folders.length],["add","Add recordings"],["reports","AI report",Object.keys(reports).length],["old","Old projects"],["settings","Settings"]];
+  const TABS=[["dashboard","Dashboard"],["progress","Progress",folders.length],["add","Add recordings"],["reports","AI report",Object.keys(reports).length],["old","Master Sheet"],["settings","Settings"]];
   return (
     <div className="wrap">
       <h1 className="sr">MEA Bench — analysis control</h1>
@@ -1799,7 +1882,7 @@ function App({user,onSignOut}){
       <div className="tabline"/>
 
       {runId&&<RunDetail id={runId} onLog={openLogPath} onBack={()=>{location.hash=tab;}}/>}
-      {!runId&&tab==="dashboard"&&<Dashboard user={user} toast={toast} goSettings={()=>pickTab("settings")}/>}
+      {!runId&&tab==="dashboard"&&<Dashboard user={user} toast={toast} goSettings={()=>pickTab("settings")} goMaster={()=>pickTab("old")}/>}
       {!runId&&tab==="progress"&&<>
         <div className="tally rise" style={{"--i":1}}>
           {[["wait","Waiting"],["run","Analysing"],["done","Done"],["bad","Need attention"]].map(([k,l])=>(

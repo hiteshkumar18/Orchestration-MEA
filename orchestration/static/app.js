@@ -345,7 +345,7 @@ function plainNote(job) {
     k: ""
   };
   if (job.status === "preempted") return {
-    t: "An old project, paused to make room for someone's date. It carries on by itself, keeping the wells it finished.",
+    t: "A Master Sheet date, paused to make room for someone's date. It carries on by itself, keeping the wells it finished.",
     k: ""
   };
   if (job.status === "failed") {
@@ -2234,7 +2234,7 @@ function OldProjectsSettings({
     className: "sec-h"
   }, React.createElement("div", {
     className: "sec-t"
-  }, "Old projects"), React.createElement("div", {
+  }, "Master Sheet"), React.createElement("div", {
     className: "sec-d"
   }, "Analyse every date on the lab's master sheet, oldest first, whenever the bench is free")), React.createElement("div", {
     className: "card"
@@ -2244,7 +2244,7 @@ function OldProjectsSettings({
     id: "bf-on",
     checked: on,
     onChange: v => setT("backfill_enabled", v),
-    label: "Analyse old projects when nobody needs the bench",
+    label: "Analyse the Master Sheet's dates when nobody needs the bench",
     hint: on ? "On: when a Network slot is free and no one's date is waiting, the oldest date not yet analysed starts. Network analysis and Activity scan, without spike sorting. Anyone's date goes first: an old date in its way stops, and carries on later from where it was." : "Off: only dates people add or watch are analysed."
   }), React.createElement("div", {
     className: "row2",
@@ -3125,10 +3125,127 @@ const OLD_SAY = {
   failed: ["Failed", "bad"],
   nothing: ["Nothing to analyse", "wait"],
   skipped: ["On the watch list", "wait"],
+  left_out: ["Left out", "wait"],
   gone: ["Not on the sheet", "wait"]
 };
 const oldSay = st => OLD_SAY[st] || [st || "—", "wait"];
 const shortPath = p => (p || "").replace(/^.*\/rbs_maxtwo_desktop\//, "");
+function SheetProjects({
+  user,
+  toast,
+  onChange
+}) {
+  const [d, setD] = useState(null),
+    [q, setQ] = useState(""),
+    [busy, setBusy] = useState(false),
+    [all, setAll] = useState(false);
+  const load = useCallback(() => api("/api/backfill/projects").then(setD).catch(() => setD({
+    projects: []
+  })), []);
+  useEffect(() => {
+    load();
+    const t = setInterval(() => {
+      if (!document.hidden) load();
+    }, 30000);
+    return () => clearInterval(t);
+  }, [load]);
+  const set = async (name, order) => {
+    setBusy(true);
+    try {
+      await api("/api/backfill/project", {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          order
+        })
+      });
+      load();
+      onChange();
+      toast({
+        first: `${name} goes first`,
+        skip: `${name} is left out`,
+        normal: `${name} is back in its place`
+      }[order], {
+        first: "Its dates start before other old dates. People's dates still go before it.",
+        skip: "Its dates are not analysed. Dates already analysed keep their results.",
+        normal: "Oldest dates first, as before."
+      }[order]);
+    } catch (e) {
+      toast("Could not do that", e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!d) return React.createElement("div", {
+    className: "skel",
+    style: {
+      height: 120
+    }
+  });
+  const ql = q.trim().toLowerCase();
+  const rows = d.projects.filter(p => !ql || p.name.toLowerCase().includes(ql) || p.folders.some(f => f.toLowerCase().includes(ql)));
+  const shown = all || ql ? rows : rows.filter(p => p.order !== "normal").concat(rows.filter(p => p.order === "normal")).slice(0, 25);
+  return React.createElement(React.Fragment, null, React.createElement("div", {
+    className: "filters"
+  }, React.createElement("input", {
+    className: "inp",
+    style: {
+      maxWidth: 300
+    },
+    placeholder: "Find a project on the sheet",
+    value: q,
+    onChange: e => setQ(e.target.value),
+    "aria-label": "Find a project on the sheet"
+  }), React.createElement("span", {
+    className: "hint-s"
+  }, rows.length, " project", rows.length === 1 ? "" : "s")), React.createElement("div", {
+    className: "tw"
+  }, React.createElement("table", {
+    className: "tbl"
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Project on the sheet"), React.createElement("th", null, "Folder"), React.createElement("th", {
+    className: "n"
+  }, "Done"), React.createElement("th", null, "Order"), React.createElement("th", null))), React.createElement("tbody", null, shown.map(p => {
+    const c = p.counts || {},
+      done = (c.done || 0) + (c.nothing || 0);
+    return React.createElement("tr", {
+      key: p.name
+    }, React.createElement("td", null, React.createElement("b", null, p.name)), React.createElement("td", {
+      className: "hint-s mono"
+    }, p.folders.map(shortPath).join(" · ") || "—"), React.createElement("td", {
+      className: "n"
+    }, p.dates ? `${done} of ${p.dates}` : "no dates"), React.createElement("td", null, p.order === "first" ? React.createElement("span", {
+      className: "stamp run"
+    }, "Done first") : p.order === "skip" ? React.createElement("span", {
+      className: "stamp wait"
+    }, "Left out") : React.createElement("span", {
+      className: "hint-s"
+    }, "Oldest first")), React.createElement("td", {
+      style: {
+        whiteSpace: "nowrap",
+        textAlign: "right"
+      }
+    }, p.order !== "normal" ? React.createElement("button", {
+      className: "btn ghost sm",
+      disabled: !user || busy,
+      onClick: () => set(p.name, "normal")
+    }, "Back in order") : React.createElement(React.Fragment, null, React.createElement("button", {
+      className: "btn ghost sm",
+      disabled: !user || busy || !p.dates,
+      onClick: () => set(p.name, "first")
+    }, "Do first"), React.createElement("button", {
+      className: "btn ghost sm",
+      disabled: !user || busy,
+      onClick: () => set(p.name, "skip")
+    }, "Leave out"))));
+  })))), !all && !ql && rows.length > shown.length && React.createElement("div", {
+    style: {
+      marginTop: 10
+    }
+  }, React.createElement("button", {
+    className: "btn sm",
+    onClick: () => setAll(true)
+  }, "Show all ", rows.length)));
+}
 function OldProjects({
   user,
   toast,
@@ -3212,7 +3329,7 @@ function OldProjects({
   }, s.paused_by && React.createElement("button", {
     className: "btn sm ink",
     disabled: !user || busy,
-    onClick: () => post("/api/backfill/carry-on", {}, () => ["Old projects carry on", "The next one starts when the bench is free."])
+    onClick: () => post("/api/backfill/carry-on", {}, () => ["The Master Sheet carries on", "The next one starts when the bench is free."])
   }, "Carry on"), React.createElement("button", {
     className: "btn sm",
     disabled: !user || busy || s.reading,
@@ -3245,7 +3362,13 @@ function OldProjects({
     style: {
       width: `${Math.max(1, Math.round(100 * finished / s.total))}%`
     }
-  })), React.createElement("div", {
+  })), ((s.first || []).length > 0 || (s.skip || []).length > 0) && React.createElement("div", {
+    className: "hint",
+    style: {
+      marginTop: -14,
+      marginBottom: 24
+    }
+  }, (s.first || []).length > 0 && React.createElement("div", null, React.createElement("b", null, "Done first:"), " ", s.first.join(", ")), (s.skip || []).length > 0 && React.createElement("div", null, React.createElement("b", null, "Left out:"), " ", s.skip.join(", "))), React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
     className: "sec-h"
@@ -3314,7 +3437,7 @@ function OldProjects({
     className: "sec-t"
   }, "Next up"), React.createElement("div", {
     className: "sec-d"
-  }, "Paused dates first, then the oldest recordings")), s.next.length === 0 ? React.createElement("div", {
+  }, "Projects marked \"Do first\", then paused dates, then the oldest recordings")), s.next.length === 0 ? React.createElement("div", {
     className: "hint"
   }, s.total ? "Nothing left to start." : "No dates yet. The master sheet has not been read.") : React.createElement("div", {
     className: "tw"
@@ -3333,6 +3456,25 @@ function OldProjects({
       className: "stamp " + k
     }, say)));
   }))))), React.createElement("div", {
+    className: "sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "Projects on the sheet"), React.createElement("div", {
+    className: "sec-d"
+  }, "Do a project first, or leave it out. People's dates always go before old ones.")), React.createElement("div", {
+    className: "card"
+  }, React.createElement("div", {
+    className: "card-b"
+  }, React.createElement(SheetProjects, {
+    user: user,
+    toast: toast,
+    onChange: () => {
+      load();
+      loadList();
+    }
+  })))), React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
     className: "sec-h"
@@ -3462,9 +3604,95 @@ function OldProjects({
     }
   }, "MaxOne computers' rows are left out. Copies of a project on two drives are analysed once.")))));
 }
+function MasterSheetBrief({
+  m,
+  goMaster
+}) {
+  if (!m) return null;
+  const c = m.counts || {},
+    n = k => c[k] || 0,
+    done = n("done") + n("nothing");
+  const ok = m.enabled && !m.paused_by && m.status === "ready";
+  const say = !m.enabled ? "Off. Turn it on in Settings to analyse the sheet's dates when the bench is free." : m.paused_by ? `Paused by ${m.paused_by} with Stop all.` : ok ? m.running.length ? "Working through the sheet's dates. Anyone's date still goes first." : "On. The next date starts when a Network slot is free and no one's date is waiting." : `On, but not starting anything: ${m.status}.`;
+  const first = new Set(m.first || []);
+  return React.createElement("div", {
+    className: "sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "Master Sheet"), React.createElement("div", {
+    className: "sec-d"
+  }, "Old projects from the lab's master sheet, analysed when nobody needs the bench"), React.createElement("button", {
+    className: "btn sm",
+    style: {
+      marginLeft: "auto"
+    },
+    onClick: goMaster
+  }, "Open the Master Sheet")), React.createElement("div", {
+    className: "card"
+  }, React.createElement("div", {
+    className: "card-b"
+  }, React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 9,
+      flexWrap: "wrap",
+      fontWeight: 500
+    }
+  }, React.createElement("span", {
+    className: "dot " + (ok ? "ok" : "wait")
+  }), say, React.createElement("span", {
+    className: "hint-s"
+  }, done, " of ", m.total, " dates done", n("failed") ? ` · ${n("failed")} failed` : "", n("left_out") ? ` · ${n("left_out")} left out` : "")), m.total > 0 && React.createElement("div", {
+    className: "bar",
+    style: {
+      margin: "12px 0 4px"
+    }
+  }, React.createElement("i", {
+    style: {
+      width: `${Math.max(1, Math.round(100 * done / m.total))}%`
+    }
+  })), m.running.length > 0 && React.createElement("div", {
+    className: "runcards",
+    style: {
+      marginTop: 14
+    }
+  }, m.running.map(r => React.createElement(RunCard, {
+    key: r.id,
+    r: r
+  }))), m.paused.length > 0 && React.createElement("div", {
+    className: "hint",
+    style: {
+      marginTop: 12
+    }
+  }, React.createElement("b", null, "Paused for someone's date:"), " ", m.paused.map(p => `${prettyProject(p.project)} ${prettyDate(p.date).big} ${prettyDate(p.date).year}`).join(", "), ". They carry on by themselves."), m.next.length > 0 && React.createElement(React.Fragment, null, React.createElement("div", {
+    className: "sub-h",
+    style: {
+      marginTop: 14
+    }
+  }, "Next up"), React.createElement("div", {
+    className: "tw"
+  }, React.createElement("table", {
+    className: "tbl"
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null))), React.createElement("tbody", null, m.next.map(d => {
+    const dt = prettyDate(d.date);
+    return React.createElement("tr", {
+      key: d.path
+    }, React.createElement("td", null, React.createElement("b", null, dt.big), " ", React.createElement("span", {
+      className: "hint-s"
+    }, dt.year)), React.createElement("td", null, prettyProject(d.project)), React.createElement("td", null, first.has(d.sheet_name) ? React.createElement("span", {
+      className: "stamp run"
+    }, "Done first") : d.state === "paused" ? React.createElement("span", {
+      className: "stamp wait"
+    }, "Paused") : null));
+  }))))))));
+}
 function Dashboard({
   user,
   goSettings,
+  goMaster,
   toast
 }) {
   const [ov, setOv] = useState(null);
@@ -3599,12 +3827,15 @@ function Dashboard({
     className: "sec-t"
   }, "Running now"), React.createElement("div", {
     className: "sec-d"
-  }, ov.running.length ? "Click a run for its wells, steps and log" : "Nothing is analysing at the moment")), ov.running.length > 0 && React.createElement("div", {
+  }, ov.running.length ? "People's dates. Click a run for its wells, steps and log" : "No one's date is being analysed at the moment")), ov.running.length > 0 && React.createElement("div", {
     className: "runcards"
   }, ov.running.map(r => React.createElement(RunCard, {
     key: r.id,
     r: r
-  })))), React.createElement("div", {
+  })))), React.createElement(MasterSheetBrief, {
+    m: ov.master,
+    goMaster: goMaster
+  }), React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
     className: "sec-h"
@@ -4515,7 +4746,7 @@ function App({
     setTab(k);
     history.pushState(null, "", "#" + k);
   };
-  const TABS = [["dashboard", "Dashboard"], ["progress", "Progress", folders.length], ["add", "Add recordings"], ["reports", "AI report", Object.keys(reports).length], ["old", "Old projects"], ["settings", "Settings"]];
+  const TABS = [["dashboard", "Dashboard"], ["progress", "Progress", folders.length], ["add", "Add recordings"], ["reports", "AI report", Object.keys(reports).length], ["old", "Master Sheet"], ["settings", "Settings"]];
   return React.createElement("div", {
     className: "wrap"
   }, React.createElement("h1", {
@@ -4584,7 +4815,8 @@ function App({
   }), !runId && tab === "dashboard" && React.createElement(Dashboard, {
     user: user,
     toast: toast,
-    goSettings: () => pickTab("settings")
+    goSettings: () => pickTab("settings"),
+    goMaster: () => pickTab("old")
   }), !runId && tab === "progress" && React.createElement(React.Fragment, null, React.createElement("div", {
     className: "tally rise",
     style: {

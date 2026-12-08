@@ -152,6 +152,28 @@ class SheetTest(Lab):
         self.assertEqual(db.counts(), {"done": 1, "waiting": 1})
 
 
+class OrderTest(Lab):
+    def test_projects_done_first_and_left_out(self):
+        for name, dates in (("Old", ["230101"]), ("SPTAN1_2", ["230906", "230907"]),
+                            ("CDKL5_Organoids_T1", ["231113"]), ("Test_Paula", ["230914"])):
+            self.row(name, self.project(name, dates))
+        db = MasterDB(self.root / "master.sqlite")
+        Feeder(lambda: None, db).read_sheet_now(self.sheet())
+        order = lambda first=(): [(d["project"], d["date"]) for d in db.next_up(first=first)]
+        self.assertEqual(order()[0], ("Old", "230101"), "oldest first")
+        self.assertEqual(order(("SPTAN1_2", "CDKL5_Organoids_T1")),
+                         [("SPTAN1_2", "230906"), ("SPTAN1_2", "230907"), ("CDKL5_Organoids_T1", "231113"),
+                          ("Old", "230101"), ("Test_Paula", "230914")],
+                         "the projects done first, oldest first among them, then the rest")
+        db.apply_skip(("Test_Paula",))
+        self.assertNotIn(("Test_Paula", "230914"), order())
+        self.assertEqual(db.counts().get("left_out"), 1)
+        db.apply_skip(())
+        self.assertIn(("Test_Paula", "230914"), order(), "back in line when put back")
+        names = {p["name"]: p for p in db.projects()}
+        self.assertEqual(names["SPTAN1_2"]["dates"], 2)
+
+
 class Bench(Lab):
     """A real Watcher with stand-in jobs, and the feeder driving it."""
 
@@ -306,6 +328,22 @@ class FeedTest(Bench):
         self.feeder.carry_on()
         self.feeder.tick()
         self.assertEqual(self.db_state(p / "P" / "250101"), "running")
+
+    def test_a_project_done_first_starts_before_older_dates(self):
+        old = self.project("Old", ["230101"])
+        first = self.project("SPTAN1_2", ["230906"])
+        skip = self.project("Test_Paula", ["220101"])
+        for name, f in (("Old", old), ("SPTAN1_2", first), ("Test_Paula", skip)):
+            self.row(name, f)
+        w = self.make(seconds={"230906": 1})
+        w.cfg.backfill_first = ["SPTAN1_2"]
+        w.cfg.backfill_skip = ["Test_Paula"]
+        self.read()
+        self.feeder.tick()
+        self.assertEqual(self.db_state(first / "SPTAN1_2" / "230906"), "running")
+        self.assertEqual(self.db_state(old / "Old" / "230101"), "waiting")
+        self.assertEqual(self.db_state(skip / "Test_Paula" / "220101"), "left_out",
+                         "left out, though it is the oldest")
 
     def test_watched_projects_are_left_to_the_people_watching(self):
         p = self.project("P", ["250101"])

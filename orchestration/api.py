@@ -309,11 +309,14 @@ class ConfigPayload(BaseModel):
     backfill_enabled: Optional[bool] = None
     backfill_sheet: Optional[str] = None
     backfill_min_free_gb: Optional[float] = None
+    backfill_first: Optional[list[str]] = None
+    backfill_skip: Optional[list[str]] = None
 
 
 CLUSTER_FIELDS = ("executor", "slurm_nodes", "slurm_nas_here", "slurm_cpus", "slurm_mem_gb",
                   "slurm_hours", "slurm_max_jobs", "slurm_gpu_node")
-BACKFILL_FIELDS = ("backfill_enabled", "backfill_sheet", "backfill_min_free_gb")
+BACKFILL_FIELDS = ("backfill_enabled", "backfill_sheet", "backfill_min_free_gb",
+                   "backfill_first", "backfill_skip")
 
 
 class BrowsePayload(BaseModel):
@@ -1218,6 +1221,41 @@ def api_backfill_retry(payload: BackfillPathsPayload, request: Request):
     return {"ok": True, "requeued": n}
 
 
+class BackfillProjectPayload(BaseModel):
+    name: str                  # the project as the master sheet names it
+    order: str = "normal"      # "first" | "skip" | "normal"
+
+
+@app.get("/api/backfill/projects")
+def api_backfill_projects():
+    cfg = get_watcher().cfg
+    first, skip = set(cfg.backfill_first), set(cfg.backfill_skip)
+    return {"projects": [{**p, "order": "first" if p["name"] in first else
+                          "skip" if p["name"] in skip else "normal"}
+                         for p in get_feeder().db.projects()]}
+
+
+@app.post("/api/backfill/project")
+def api_backfill_project(payload: BackfillProjectPayload, request: Request):
+    """Do a project's old dates before the rest, leave them out, or neither."""
+    name = payload.name.strip()
+    if not name or payload.order not in ("first", "skip", "normal"):
+        raise HTTPException(400, "Give a project name and first, skip or normal.")
+    with _watcher_lock:
+        cfg = get_watcher_unlocked().cfg
+        cfg.backfill_first = [n for n in cfg.backfill_first if n != name]
+        cfg.backfill_skip = [n for n in cfg.backfill_skip if n != name]
+        if payload.order == "first":
+            cfg.backfill_first.append(name)
+        elif payload.order == "skip":
+            cfg.backfill_skip.append(name)
+        cfg.save(CONFIG_PATH)
+    _audit(request, {"first": "put an old project first", "skip": "left out an old project",
+                     "normal": "put an old project back in its place"}[payload.order], name)
+    get_feeder().wake()
+    return {"ok": True, "first": cfg.backfill_first, "skip": cfg.backfill_skip}
+
+
 @app.post("/api/backfill/carry-on")
 def api_backfill_carry_on(request: Request):
     """Undo the pause Stop all put on old projects."""
@@ -1263,14 +1301,19 @@ def api_overview():
     snap = w.snapshot()
     runs = snap.get("runs", [])
     running, attention = [], []
+    # Master Sheet (old projects) runs are listed apart from people's.
+    master_running, master_paused = [], []
     stall_min = int(getattr(w.cfg, "stall_minutes", 120) or 0)      # 0: watchdog off
     stall_s = max(60, (stall_min or 120) * 60)
     hist = w.history
     for r in runs:
         rid = hist.current_run_id(r["path"]) if hist else None
+        if r.get("backfill") and r.get("status") == "preempted":
+            master_paused.append({"project": Path(r["folder"]).parent.name, "date": r["run"],
+                                  "job": r.get("job"), "detail": r.get("detail")})
         if r.get("status") == "running" and rid:
             d = _run_detail(hist.get(rid), light=True)
-            running.append(d)
+            (master_running if r.get("backfill") else running).append(d)
             age = d.get("last_output_age_s")
             if age is not None and age > stall_s / 2:
                 attention.append({"level": "warn", "kind": "quiet", "run_id": rid,
@@ -1293,7 +1336,20 @@ def api_overview():
     return {"running": running, "attention": attention, "recent": recent, "counts": counts,
             "watching": snap.get("running"), "active_jobs": snap.get("active_jobs"),
             "limits": snap.get("limits"), "projects": snap.get("projects", []),
-            "executor": snap.get("executor")}
+            "executor": snap.get("executor"), "master": _master_brief(w, master_running, master_paused)}
+
+
+def _master_brief(w: Watcher, running: list, paused: list) -> Optional[dict]:
+    """The Master Sheet part of the Dashboard. None when this process has no
+    old-projects loop (it is started by main()); a fault here must not take
+    the rest of the Dashboard with it."""
+    if _feeder is None:
+        return None
+    try:
+        return {**_feeder.brief(w), "running": running, "paused": paused}
+    except Exception:  # noqa: BLE001
+        LOG.exception("Could not summarise the Master Sheet for the Dashboard")
+        return None
 
 
 @app.get("/api/gpu")

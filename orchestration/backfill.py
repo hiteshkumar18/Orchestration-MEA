@@ -64,8 +64,10 @@ def is_date(name: str) -> bool:
 DEPTH = 3
 IN_FLIGHT = ("dispatched", "queued", "running")
 # States a date can be in. "paused": stopped for someone's date, by a restart
-# or by Stop all; it goes first when there is room again.
-STATES = ("waiting", "running", "paused", "held", "done", "failed", "nothing", "skipped", "gone")
+# or by Stop all; it goes first when there is room again. "left_out": its
+# project was taken off the list on the Old projects page.
+STATES = ("waiting", "running", "paused", "held", "done", "failed", "nothing", "skipped",
+          "left_out", "gone")
 
 
 def _now() -> str:
@@ -316,15 +318,52 @@ class MasterDB:
             r = self._db.execute("SELECT * FROM dates WHERE path=?", (path,)).fetchone()
         return dict(r) if r else None
 
-    def next_up(self, limit: int = 20, offset: int = 0) -> list[dict]:
-        """Dates to start, in order: paused ones first (they were started
-        already), then waiting ones, oldest date first."""
+    def next_up(self, limit: int = 20, offset: int = 0, first: tuple = ()) -> list[dict]:
+        """Dates to start, in order: the projects to do first, then the rest;
+        within each, paused dates (started already) before waiting ones, and
+        the oldest date first."""
+        first = list(first)
+        # An expression, not a bare 0: SQLite reads "ORDER BY 0" as a column number.
+        mark = f"sheet_name IN ({','.join('?' * len(first))})" if first else "0=1"
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM dates WHERE in_sheet=1 AND state IN ('paused','waiting') "
-                "ORDER BY state='waiting', date, project, path LIMIT ? OFFSET ?",
-                (limit, offset)).fetchall()
+                f"ORDER BY {mark} DESC, state='waiting', date, project, path LIMIT ? OFFSET ?",
+                (*first, limit, offset)).fetchall()
         return [dict(r) for r in rows]
+
+    def apply_skip(self, skip: tuple = ()) -> None:
+        """Dates of projects left out stop waiting; those of projects put back
+        wait again. Dates running or finished are left as they are."""
+        skip, now = list(skip), _now()
+        q = ",".join("?" * len(skip))
+        with self._lock:
+            if skip:
+                self._db.execute(f"UPDATE dates SET state='left_out', detail='left out of old projects', "
+                                 f"updated=? WHERE sheet_name IN ({q}) AND state IN ('waiting','paused')",
+                                 (now, *skip))
+            self._db.execute("UPDATE dates SET state='waiting', detail=NULL, updated=? WHERE "
+                             "state='left_out'" + (f" AND sheet_name NOT IN ({q})" if skip else ""),
+                             (now, *skip))
+
+    def projects(self) -> list[dict]:
+        """Each project on the sheet, as the sheet names it: its folders and
+        how far its dates have got."""
+        with self._lock:
+            rows = self._db.execute("SELECT sheet_name, sheet_path, state, COUNT(*) AS n FROM dates "
+                                    "WHERE in_sheet=1 GROUP BY sheet_name, sheet_path, state").fetchall()
+            sheet = self._db.execute("SELECT name, folder FROM sheet_rows").fetchall()
+        out: dict[str, dict] = {}
+        for r in sheet:
+            p = out.setdefault(r["name"], {"name": r["name"], "folders": [], "counts": {}, "dates": 0})
+            if r["folder"] and r["folder"] not in p["folders"]:
+                p["folders"].append(r["folder"])
+        for r in rows:
+            p = out.setdefault(r["sheet_name"], {"name": r["sheet_name"], "folders": [], "counts": {},
+                                                 "dates": 0})
+            p["counts"][r["state"]] = p["counts"].get(r["state"], 0) + r["n"]
+            p["dates"] += r["n"]
+        return sorted(out.values(), key=lambda p: p["name"].lower())
 
     def counts(self) -> dict[str, int]:
         with self._lock:
@@ -438,6 +477,7 @@ class Feeder:
         # dates may still be running after it was turned off.
         self.preempt_for_people(w)
         cfg = w.cfg
+        self.db.apply_skip(tuple(cfg.backfill_skip))
         if not cfg.backfill_enabled:
             self.status = "off"
             return
@@ -619,7 +659,7 @@ class Feeder:
         deadline = time.time() + self.CHECK_BUDGET
         offset = 0
         while time.time() < deadline:
-            batch = self.db.next_up(limit=20, offset=offset)
+            batch = self.db.next_up(limit=20, offset=offset, first=tuple(w.cfg.backfill_first))
             if not batch:
                 return None
             for row in batch:
@@ -678,6 +718,15 @@ class Feeder:
         return path
 
     # -- for the page --
+    def brief(self, w: Watcher) -> dict:
+        """What the Dashboard shows: on or not and why, progress, what is next."""
+        cfg = w.cfg
+        counts = self.db.counts()
+        return {"enabled": bool(cfg.backfill_enabled), "status": self.status,
+                "paused_by": self.paused_by, "counts": counts, "total": sum(counts.values()),
+                "next": self.db.next_up(limit=5, first=tuple(cfg.backfill_first)),
+                "first": list(cfg.backfill_first), "skip": list(cfg.backfill_skip)}
+
     def summary(self, w: Watcher) -> dict:
         counts = self.db.counts()
         cfg = w.cfg
@@ -700,7 +749,8 @@ class Feeder:
             "maxtwo_rows": int(self.db.meta("maxtwo_rows", 0) or 0),
             "counts": counts, "total": sum(counts.values()),
             "running": sorted(running, key=lambda r: r["key"]),
-            "next": self.db.next_up(limit=10),
+            "next": self.db.next_up(limit=10, first=tuple(cfg.backfill_first)),
+            "first": list(cfg.backfill_first), "skip": list(cfg.backfill_skip),
             "failed": self.db.list(state="failed", limit=50)["dates"],
             "rows_without_dates": [r for r in rows if r["note"]],
             "min_free_gb": cfg.backfill_min_free_gb,
