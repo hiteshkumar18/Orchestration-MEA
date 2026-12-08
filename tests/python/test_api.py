@@ -103,7 +103,7 @@ class ApiTest(unittest.TestCase):
                 self.assertIn(d["log_summary"]["route"], ("raw", "nwb"))
                 for w in d["log_summary"]["wells"]:
                     self.assertIn(w["outcome"], ("complete", "silent", "not_recorded", "failed",
-                                                 "stopped", "running"))
+                                                 "stopped", "running", "earlier", "empty"))
                     if d["status"] in ("done", "failed", "interrupted"):
                         self.assertNotEqual(w["outcome"], "running", (r["id"], w))
 

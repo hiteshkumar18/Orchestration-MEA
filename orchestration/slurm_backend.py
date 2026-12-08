@@ -227,9 +227,18 @@ for rel in {recs}; do
 done
 echo "MEA-BENCH recordings copied to $NODE:$W"
 
-# The pipeline starts each well with a bare python3: make that this Python.
+# The pipeline starts each well with a bare python3: make that this Python,
+# and let the bench's well check (well_gate.py) look at each well first, as
+# it does on the bench's own computer: finished wells are kept.
+GATE=""
+if [ -f "$OUT/.gate/well_gate.py" ] && cp -r -- "$OUT/.gate" "$W/.gate"; then
+  GATE="$W/.gate/well_gate.py"
+fi
 cat > "$W/.shim/python3" <<MEA_SHIM
 #!/bin/sh
+case "\\$1" in *mea_analysis_routine.py)
+  if [ -n "$GATE" ] && [ "\\${{MEA_WELL_GATE:-1}}" != 0 ]; then exec "$PY" "$GATE" "$PY" "\\$@"; fi ;;
+esac
 exec "$PY" "\\$@"
 MEA_SHIM
 chmod +x "$W/.shim/python3"

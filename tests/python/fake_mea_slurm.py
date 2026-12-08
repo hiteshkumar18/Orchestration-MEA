@@ -11,6 +11,8 @@ variables:
   FAKE_SLURM_FORGET    "1": finished jobs are no longer known (as after a day)
   FAKE_SLURM_REFUSE    a message: refuse every submission with it
   FAKE_SLURM_KILLWAIT  seconds between TERM and KILL on cancel (Slurm: 30)
+  FAKE_SLURM_ONE_EACH  "1": one job per computer at a time; the others wait
+                       PENDING, first sent first
 """
 import json
 import os
@@ -103,6 +105,9 @@ def run(j):
             return
         time.sleep(0.2)
     node = st["want_node"]
+    if os.environ.get("FAKE_SLURM_ONE_EACH") == "1" and not take_node(j, node):
+        write(j, state="CANCELLED", reason="None", exit_code="0:15")
+        return
     host = Path(st["work"]) / ".host"
     host.mkdir()
     (host / "hostname").write_text(f"#!/bin/sh\necho {node}\n")
@@ -120,6 +125,27 @@ def run(j):
         write(j, state="CANCELLED", exit_code=f"{max(rc, 0)}:15")
     else:
         write(j, state="COMPLETED" if rc == 0 else "FAILED", exit_code=f"{rc if rc >= 0 else 0}:0")
+
+
+def take_node(j, node):
+    """Wait until no other job runs on `node` and none sent earlier waits for
+    it, then mark this one running there. False when it was cancelled first."""
+    import fcntl
+    while True:
+        with open(D / "lock", "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            me = json.loads(state_file(j).read_text())
+            if me.get("cancel"):
+                return False
+            others = [json.loads(f.read_text()) for f in (D / "state").glob("*.json")
+                      if f.stem != str(j)]
+            busy = any(o.get("node") == node and o["state"] == "RUNNING" for o in others) or any(
+                o["state"] == "PENDING" and not o.get("cancel") and o.get("want_node") == node
+                and int(o["job_id"]) < j for o in others)
+            if not busy:
+                write(j, state="RUNNING", reason="None", node=node)
+                return True
+        time.sleep(0.2)
 
 
 def cancel(j):

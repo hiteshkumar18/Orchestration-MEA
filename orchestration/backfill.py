@@ -47,6 +47,14 @@ from watcher import JOB_ACTIVITY, JOB_NETWORK, Watcher, find_recordings, path_is
 
 LOG = logging.getLogger("mea.watcher")
 
+
+def _when(iso: Optional[str]) -> float:
+    """A saved timestamp as seconds; 0 when there is none."""
+    try:
+        return datetime.fromisoformat(iso).timestamp() if iso else 0.0
+    except ValueError:
+        return 0.0
+
 DEFAULT_SHEET = "/mnt/benshalom-nas/raw_data/MaxTwo_Project_Master_Sheet_VERIFIED.xlsx"
 # Who an old date is credited to on the page and in the run history.
 MASTER_USER = {"name": "Master sheet", "email": ""}
@@ -523,8 +531,6 @@ class Feeder:
             return f"paused by {self.paused_by}"
         if cfg.dry_run:
             return "test mode is on"
-        if cfg.executor != "local":
-            return "Network analyses are set to run on the cluster; old projects run only on this computer"
         if self.reading and not self.db.counts():
             return "reading the master sheet"
         if self.db.meta("read_error") and not self.db.counts():
@@ -649,29 +655,46 @@ class Feeder:
         return "waiting", None, cols
 
     # -- preemption --
+    # How long a person's date may wait in the cluster's own queue before an
+    # old date gives up its computer. A date waits there a few seconds even
+    # when a computer is free.
+    QUEUE_GRACE = 60
+
+    def _people_waiting(self, w: Watcher, entries: dict, grace: float = 0) -> tuple[list[str], list[str]]:
+        """People's Network dates that wait: for one of the bench's slots, and
+        (on the cluster) in Slurm's own queue for a computer."""
+        in_line = [k for k in w.line_now(JOB_NETWORK) if not w.is_backfill(k)]
+        now = time.time()
+        in_queue = [k for k, e in entries.items()
+                    if k.endswith("::" + JOB_NETWORK) and not w.is_backfill(k)
+                    and e.get("status") == "queued" and e.get("slurm_job_id")
+                    and now - _when(e.get("slurm_sent_at")) >= grace]
+        return in_line, in_queue
+
     def preempt_for_people(self, w: Watcher) -> list[str]:
-        """Stop old dates while a person's date waits for a Network slot that
-        old dates hold. Most recently started first: it has done least."""
-        line = w.line_now(JOB_NETWORK)
-        people = [k for k in line if not w.is_backfill(k)]
-        if not people:
-            return []
-        limit = w.cfg.max_concurrent_network
-        free = max(0, limit - w.slots_in_use(JOB_NETWORK))
-        stopping = [k for k in w.being_preempted() if k.endswith("::" + JOB_NETWORK)]
-        need = len(people) - free - len(stopping)
-        if need <= 0:
-            return []
+        """Stop old dates while a person's date waits for what they hold: a
+        Network slot, or on the cluster a computer. Old dates still waiting
+        in the cluster's queue go first (they have done nothing yet, and
+        would start before a person's date sent after them); then the most
+        recently started, which has done least."""
         entries = w.state.all()
-        running = sorted((k for k, e in entries.items()
-                          if k.endswith("::" + JOB_NETWORK) and w.is_backfill(k)
-                          and e.get("status") == "running" and k not in stopping),
-                         key=lambda k: entries[k].get("started_at") or "", reverse=True)
-        done = [k for k in running[:need] if w.preempt(k)]
+        in_line, in_queue = self._people_waiting(w, entries, self.QUEUE_GRACE)
+        if not in_line and not in_queue:
+            return []
+        stopping = [k for k in w.being_preempted() if k.endswith("::" + JOB_NETWORK)]
+        old = {k: e for k, e in entries.items()
+               if k.endswith("::" + JOB_NETWORK) and w.is_backfill(k) and k not in stopping}
+        pending = [k for k, e in old.items() if e.get("status") == "queued"]
+        running = sorted((k for k, e in old.items() if e.get("status") == "running"),
+                         key=lambda k: old[k].get("started_at") or "", reverse=True)
+        free = max(0, w.slot_count(JOB_NETWORK) - w.slots_in_use(JOB_NETWORK))
+        # A slot for each person in line, a computer for each in the cluster's queue.
+        need = max(0, len(in_line) - free - len(pending)) + len(in_queue) - len(stopping)
+        done = [k for k in pending + running[:max(0, need)] if w.preempt(k)]
         if done:
             LOG.info("Old projects: paused %s for %s",
                      ", ".join(Path(k.rsplit("::", 1)[0]).name for k in done),
-                     ", ".join(Path(k.rsplit('::', 1)[0]).name for k in people))
+                     ", ".join(Path(k.rsplit('::', 1)[0]).name for k in in_line + in_queue))
         return done
 
     # -- feeding --
@@ -681,7 +704,13 @@ class Feeder:
         line = w.line_now(JOB_NETWORK)
         if line:          # anyone waiting, a person or an old date already started
             return None
-        if w.slots_in_use(JOB_NETWORK) + len(w.being_preempted()) >= w.cfg.max_concurrent_network:
+        if any(k.endswith("::" + JOB_NETWORK) and not w.is_backfill(k)
+               and e.get("status") in ("dispatched", "queued") for k, e in w.state.all().items()):
+            # A person's date not running yet: in line, being got ready for
+            # the cluster, or in its queue. An old date started now could be
+            # sent to the cluster first and take the computer it needs.
+            return None
+        if w.slots_in_use(JOB_NETWORK) + len(w.being_preempted()) >= w.slot_count(JOB_NETWORK):
             return None
         entries = w.state.all()
         watched = [Path(p) for p in w.cfg.watched(include_paused=True)]

@@ -352,6 +352,136 @@ class ClusterRunTest(Base):
         self.assertFalse(self.st(w, d).get("slurm_job_id"))
 
 
+# Starts each well with a bare python3, as the real driver does, so the job's
+# shim (and the well check behind it) decides how it runs.
+WELLS_DRIVER = """
+import argparse, pathlib, subprocess
+ap = argparse.ArgumentParser(); ap.add_argument("input"); ap.add_argument("--output-dir")
+a, rest = ap.parse_known_args()
+routine = pathlib.Path(__file__).parent / "mea_analysis_routine.py"
+for rec in sorted(pathlib.Path(a.input).rglob("data.raw.h5")):
+    for well in ("well000", "well001"):
+        print(f"[DRIVER] Launching: python3 {routine} '{rec}' --rec rec0000 --well {well}", flush=True)
+        subprocess.run(["python3", str(routine), str(rec), "--rec", "rec0000", "--well", well,
+                        "--output-dir", a.output_dir, *rest])
+"""
+WELLS_ROUTINE = """
+import pathlib, sys
+rec, well, out = sys.argv[1], sys.argv[sys.argv.index("--well") + 1], sys.argv[sys.argv.index("--output-dir") + 1]
+d = pathlib.Path(out).joinpath(*pathlib.Path(rec).parts[-6:-1], well)
+d.mkdir(parents=True, exist_ok=True)
+(d / "network_results.json").write_text("from the cluster")
+print("ROUTINE ran", well, flush=True)
+"""
+
+
+class WellCheckTest(Base):
+    def test_finished_wells_are_kept_on_the_cluster_too(self):
+        import h5py
+        import numpy as np
+        p = self.project("B6J", ["260901"])
+        d = p / "260901"
+        rec = d / "M07037" / "Network" / "000001" / "data.raw.h5"
+        rec.unlink()
+        with h5py.File(rec, "w") as h:
+            for well in ("well000", "well001"):
+                h.create_dataset(f"recordings/rec0000/{well}/groups/routed/raw",
+                                 data=np.zeros((4, 100), dtype=np.uint16))
+        (self.repo / "run_pipeline_driver.py").write_text(WELLS_DRIVER)
+        (self.repo / "mea_analysis_routine.py").write_text(WELLS_ROUTINE)
+        # well001 was analysed before (detection only), and its working
+        # folder emptied: carrying on from it would crash the pipeline.
+        old = self.out / "B6J" / "260901" / "M07037" / "Network" / "000001" / "well001"
+        (old / "checkpoints").mkdir(parents=True)
+        (old / "checkpoints" / "B6J_000001_well001_checkpoint.json").write_text(json.dumps({
+            "stage": 2, "processing_mode": "spike_detection_only",
+            "last_updated": "2026-12-04T14:55:00"}))
+        (old / "network_results.json").write_text("finished before")
+        w = self.make()
+        w.dispatch(d, JOB_NETWORK)
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "done", 60),
+                        (self.st(w, d).get("status"), self.st(w, d).get("error")))
+        log = Path(self.st(w, d)["log"]).read_text()
+        self.assertIn("MEA-BENCH well001: already analysed in an earlier run", log)
+        self.assertIn("ROUTINE ran well000", log)
+        self.assertNotIn("ROUTINE ran well001", log)
+        self.assertEqual((old / "network_results.json").read_text(), "finished before")
+        self.assertEqual((old.parent / "well000" / "network_results.json").read_text(), "from the cluster")
+        self.assertIn("1 well(s) were already analysed", self.st(w, d).get("detail") or "")
+        self.assertEqual(list(self.shared.iterdir()), [], "the job's shared folder, well check included, is deleted")
+
+
+class OldProjectsTest(Base):
+    """Old projects from the master sheet (backfill.py) on the cluster: they
+    give way to people's dates, also inside Slurm's own queue."""
+
+    def test_a_persons_date_does_not_wait_behind_old_dates_in_the_cluster_queue(self):
+        from backfill import Feeder, MasterDB
+        # Three slots, but one computer working (the others down).
+        os.environ["FAKE_SLURM_ONE_EACH"] = "1"
+        self.addCleanup(os.environ.pop, "FAKE_SLURM_ONE_EACH", None)
+        old = self.project("Old", ["230101", "230102", "230103"])
+        u = self.project("U", ["261201"])
+        for d in ("230101", "230102", "230103"):
+            (self.repo / "seconds" / d).write_text("60")
+        w = self.make(slurm_max_jobs=3)
+        feeder = Feeder(lambda: w, MasterDB(self.root / "work" / "master.sqlite"))
+        feeder.QUEUE_GRACE = 1
+        a, b, c = sorted(old.iterdir())
+        for d in (a, b, c):
+            w.dispatch(d, JOB_NETWORK, user={"name": "Master sheet", "email": ""}, backfill=True)
+            self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") in ("queued", "running"), 20))
+        self.assertTrue(self.wait_for(lambda: self.st(w, a).get("status") == "running", 20))
+        self.assertEqual([self.st(w, d).get("status") for d in (b, c)], ["queued", "queued"],
+                         "the other two wait in the cluster's queue")
+        self.assertIsNone(feeder.feed(w), "no slot left")
+        person = u / "261201"
+        w.dispatch(person, JOB_NETWORK, user={"name": "Ana", "email": "ana@lab.org"})
+        # Old dates still in the cluster's queue make way first; the one
+        # running carries on while that is enough.
+        self.assertEqual(sorted(feeder.preempt_for_people(w)), sorted(
+            w.state_key(d.resolve(), JOB_NETWORK) for d in (b, c)))
+        self.assertTrue(self.wait_for(lambda: self.st(w, person).get("status") == "queued", 20),
+                        self.st(w, person))
+        self.assertEqual(self.st(w, a).get("status"), "running")
+        self.assertIsNone(feeder.feed(w), "nothing old starts while a person waits for a computer")
+        # Waiting for the computer the running old date holds: it makes way.
+        time.sleep(1.2)
+        self.assertEqual(feeder.preempt_for_people(w), [w.state_key(a.resolve(), JOB_NETWORK)])
+        self.assertTrue(self.wait_for(lambda: self.st(w, person).get("status") == "done", 60),
+                        self.st(w, person))
+        self.assertTrue(self.wait_for(lambda: [self.st(w, d).get("status") for d in (a, b, c)]
+                                      == ["preempted"] * 3, 30),
+                        [self.st(w, d).get("status") for d in (a, b, c)])
+        self.assertEqual(feeder.preempt_for_people(w), [])
+
+
+    def test_after_a_restart_old_dates_still_make_way(self):
+        # Which dates are old projects' was kept only in memory: after a
+        # restart the bench took them for people's dates and nothing made way.
+        from backfill import Feeder, MasterDB
+        old = self.project("Old", ["230101"])
+        u = self.project("U", ["261201"])
+        (self.repo / "seconds" / "230101").write_text("60")
+        w = self.make(slurm_max_jobs=1)
+        a = next(old.iterdir())
+        w.dispatch(a, JOB_NETWORK, user={"name": "Master sheet", "email": ""}, backfill=True)
+        self.assertTrue(self.wait_for(lambda: self.st(w, a).get("status") == "running", 30))
+        w._halt.set()                              # the server stops; the job carries on
+        time.sleep(1.5)
+        w2 = self.make(reconcile=True, slurm_max_jobs=1)
+        self.assertTrue(w2.is_backfill(w2.state_key(a.resolve(), JOB_NETWORK)))
+        feeder = Feeder(lambda: w2, MasterDB(self.root / "work" / "master.sqlite"))
+        person = u / "261201"
+        w2.dispatch(person, JOB_NETWORK, user={"name": "Ana", "email": "ana@lab.org"})
+        self.assertTrue(self.wait_for(lambda: feeder.preempt_for_people(w2) or
+                                      self.st(w2, a).get("status") == "preempted", 10))
+        self.assertTrue(self.wait_for(lambda: self.st(w2, person).get("status") == "done", 60),
+                        self.st(w2, person))
+        self.assertEqual(self.st(w2, a).get("status"), "preempted")
+        self.assertEqual(self.submitted(), 2, "the old date was followed, not sent again")
+
+
 class StopsAndLeftoversTest(Base):
     """Scratch copies on the cluster's computers never outlive their job."""
 
