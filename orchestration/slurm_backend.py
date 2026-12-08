@@ -213,7 +213,9 @@ mkdir -p "$OUT" || exit {EXIT_SETUP}
 rm -rf -- "$W"
 mkdir -p "$W/out" "$W/.input/$P/$D" "$W/.shim" || finish {EXIT_SETUP}
 if [ -d "$OUT/seed" ]; then
-  cp -a "$OUT/seed/." "$W/out/" || finish {EXIT_SETUP}
+  # Not cp -a: on newer systems (labtower2) it also copies the shared
+  # folder's NFS access lists, which a local disk refuses.
+  cp -R --preserve=timestamps -- "$OUT/seed/." "$W/out/" || finish {EXIT_SETUP}
   echo "MEA-BENCH earlier results copied in"
 fi
 

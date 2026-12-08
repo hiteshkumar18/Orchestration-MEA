@@ -19,14 +19,15 @@ from pathlib import Path
 
 import _path  # noqa: F401
 import slurm_backend
-from watcher import JOB_NETWORK, JobConfig, Watcher
+from watcher import JOB_NETWORK, JobConfig, SummaryError, Watcher
 
 FAKE = Path(__file__).with_name("fake_mea_slurm.py")
 
 # Reads its input folder, writes one well's results under
-# --output-dir/<project>/<date>/, and takes <repo>/seconds/<date> seconds.
+# --output-dir/<project>/<date>/ and adds its date to the project summary, as
+# the pipeline does, and takes <repo>/seconds/<date> seconds.
 FAKE_DRIVER = """
-import argparse, pathlib, sys, time
+import argparse, json, pathlib, sys, time
 ap = argparse.ArgumentParser(); ap.add_argument("input"); ap.add_argument("--output-dir")
 a, _ = ap.parse_known_args()
 inp = pathlib.Path(a.input)
@@ -37,6 +38,10 @@ out.mkdir(parents=True, exist_ok=True)
 (out / "spike_times.npy").write_text(str(inp))
 (out / "binary").mkdir(exist_ok=True)
 (out / "binary" / "big.dat").write_text("scratch, not a result")
+summary = pathlib.Path(a.output_dir) / inp.parent.name / (inp.parent.name + "_y_max_summary.json")
+s = json.loads(summary.read_text()) if summary.exists() else {}
+s.setdefault(inp.name, {}).setdefault("M07037", {})["000001"] = float(inp.name)
+summary.write_text(json.dumps(s))
 print("processing", inp, "recordings:", sorted(str(p.relative_to(inp)) for p in inp.rglob("*.h5")), flush=True)
 time.sleep(float(secs.read_text()) if secs.exists() else 0.2)
 print("Successfully processed 1 of 1 well(s)", flush=True)
@@ -188,6 +193,8 @@ class ClusterRunTest(Base):
         old = self.out / "B6J" / "260902" / "M07037" / "well001"
         old.mkdir(parents=True)
         (old / "spike_times.npy").write_text("finished before")
+        summary = self.out / "B6J" / "B6J_y_max_summary.json"
+        summary.write_text(json.dumps({"250101": {"M00001": {"000009": 7.5}}}))
         (self.repo / "seconds" / "260901").write_text("2")
         w = self.make()
         ds = sorted(p.iterdir())
@@ -216,6 +223,10 @@ class ClusterRunTest(Base):
             self.assertIn("recordings: ['M07037/Network/000001/data.raw.h5']", log)
         self.assertIn("saw earlier well: True", Path(self.st(w, ds[1])["log"]).read_text())
         self.assertEqual((old / "spike_times.npy").read_text(), "finished before")
+        # Each job's summary has its own date only: added, not copied over.
+        self.assertEqual(json.loads(summary.read_text()),
+                         {"250101": {"M00001": {"000009": 7.5}},
+                          **{d.name: {"M07037": {"000001": float(d.name)}} for d in ds}})
         self.assertEqual(list(self.shared.iterdir()), [], "shared job folders deleted")
         self.assertEqual(list(self.scratch.iterdir()), [], "scratch deleted")
         self.assertEqual(tree(self.lab), before, "recordings untouched")
@@ -292,6 +303,8 @@ class ClusterRunTest(Base):
 
     def test_a_job_slurm_has_forgotten_still_ends_properly(self):
         p = self.project("B6J", ["260901"])
+        # Long enough to be seen running: a 0.2 s job can end between two looks.
+        (self.repo / "seconds" / "260901").write_text("2")
         w = self.make()
         d = next(p.iterdir())
         w.dispatch(d, JOB_NETWORK)
@@ -312,6 +325,68 @@ class ClusterRunTest(Base):
         self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "failed", 30))
         self.assertIn("the cluster did not take this date: Limits", self.st(w, d)["error"])
         self.assertFalse(self.shared.exists() and list(self.shared.iterdir()))
+
+    def test_a_copy_back_that_complains_after_copying_every_file(self):
+        # The results folder's top belongs to another account: rsync copies
+        # every file, then fails to set that folder's times (code 23).
+        p = self.project("B6J", ["260901"])
+        w = self.make()
+        copy = w._copy_tree
+
+        def complain(src, dst):
+            copy(src, dst)
+            raise shutil.Error([(str(src), str(dst), "[Errno 1] Operation not permitted")])
+        w._copy_tree = complain
+        d = next(p.iterdir())
+        w.dispatch(d, JOB_NETWORK)
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") in ("done", "failed"), 60))
+        self.assertEqual(self.st(w, d).get("status"), "done", self.st(w, d).get("error"))
+        self.assertTrue((self.out / "B6J" / "260901" / "M07037" / "well000" / "spike_times.npy").exists())
+        self.assertEqual(list(self.shared.iterdir()), [], "shared job folder deleted")
+
+    def test_a_copy_back_that_lost_files_keeps_the_shared_copy(self):
+        p = self.project("B6J", ["260901"])
+        w = self.make()
+
+        def lose(src, dst):
+            raise OSError("No space left on device")
+        w._copy_tree = lose
+        d = next(p.iterdir())
+        w.dispatch(d, JOB_NETWORK)
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "failed", 60))
+        self.assertIn("results could not be copied from the cluster", self.st(w, d)["error"])
+        kept = list(self.shared.iterdir())
+        self.assertEqual(len(kept), 1)
+        self.assertTrue((kept[0] / "results" / "B6J" / "260901" / "M07037" / "well000"
+                         / "spike_times.npy").exists())
+
+    def test_project_summaries_are_merged_not_replaced(self):
+        w = self.make()
+        src = self.root / "copy"
+        (src / "B6J").mkdir(parents=True)
+        (src / "B6J" / "B6J_y_max_summary.json").write_text(json.dumps(
+            {"260901": {"M1": {"000002": 9.0}}, "260902": {"M1": {"000001": 2.0}}}))
+        here = self.out / "B6J" / "B6J_y_max_summary.json"
+        here.parent.mkdir()
+        here.write_text(json.dumps({"260901": {"M1": {"000001": 1.0, "000002": 3.0}}}))
+        w._mirror(src, self.out)
+        self.assertEqual(json.loads(here.read_text()),
+                         {"260901": {"M1": {"000001": 1.0, "000002": 9.0}},
+                          "260902": {"M1": {"000001": 2.0}}})
+        self.assertEqual(sorted(p.name for p in here.parent.iterdir()), [here.name], "no temp file left")
+        # One that cannot be read here is left as it is, and the copy fails.
+        here.write_text("{half")
+        with self.assertRaises(SummaryError):
+            w._mirror(src, self.out)
+        self.assertEqual(here.read_text(), "{half")
+        # Nor is one deeper down copied over without being merged.
+        deep = src / "B6J" / "260901" / "B6J_y_max_summary.json"
+        deep.parent.mkdir()
+        deep.write_text(json.dumps({"260901": {"M1": {"000003": 4.0}}}))
+        here.write_text("{}")
+        w._mirror(src, self.out)
+        self.assertEqual(json.loads((self.out / "B6J" / "260901" / deep.name).read_text()),
+                         {"260901": {"M1": {"000003": 4.0}}})
 
     def test_a_date_not_on_the_nas_is_not_sent(self):
         local = self.root / "local-disk" / "Lab" / "P" / "P"
