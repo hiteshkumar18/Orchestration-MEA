@@ -345,6 +345,26 @@ class FeedTest(Bench):
         self.assertEqual(self.db_state(skip / "Test_Paula" / "220101"), "left_out",
                          "left out, though it is the oldest")
 
+    def test_three_failures_in_a_row_pause_the_master_sheet(self):
+        dates = ["240101", "240102", "240103", "240104"]
+        p = self.project("P", dates)
+        self.row("P", p)
+        w = self.make()
+        self.read()
+        db = self.feeder.db
+        for d in dates[:2]:
+            db.set_state(str(p / "P" / d), "failed", "all wells failed")
+            time.sleep(0.01)
+        self.assertFalse(self.feeder.check_failures(), "two are not enough")
+        db.set_state(str(p / "P" / dates[2]), "failed", "all wells failed")
+        self.feeder.tick()
+        self.assertIn("3 dates in a row failed", self.feeder.status)
+        self.assertEqual(self.db_state(p / "P" / dates[3]), "waiting", "nothing new starts")
+        self.feeder.carry_on()
+        self.assertFalse(self.feeder.check_failures(), "earlier failures do not count again")
+        self.feeder.tick()
+        self.assertEqual(self.db_state(p / "P" / dates[3]), "running")
+
     def test_watched_projects_are_left_to_the_people_watching(self):
         p = self.project("P", ["250101"])
         self.row("P", p)

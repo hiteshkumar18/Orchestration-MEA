@@ -40,7 +40,7 @@ function page(hash,backfill){
    '/api/system':{ready:false},
    '/api/history':{total:0,runs:[],projects:[]},'/api/reports':{reports:[]},'/api/logs':{lines:[]},'/api/picker':{},
    '/api/me':{user:{id:1,name:'Test Person',email:'test@lab.org'}},
-   '/api/backfill':{enabled:true,status:'paused by Ana (Stop all)',paused_by:'Ana',reading:false,
+   '/api/backfill':{enabled:true,status:'paused by Ana (Stop all)',paused_by:'Ana (Stop all)',reading:false,
      sheet:'/mnt/benshalom-nas/raw_data/MaxTwo_Project_Master_Sheet_VERIFIED.xlsx',last_read:new Date().toISOString(),
      read_error:null,sheet_rows:305,maxtwo_rows:206,total:1077,min_free_gb:1000,
      counts:{done:40,waiting:1000,paused:1,running:1,failed:2,nothing:33},
@@ -81,7 +81,7 @@ const check=(ok,what)=>{console.log((ok?'  ok   ':'  FAIL ')+what); if(!ok) fail
   const o=page('old'); await wait(1500);
   const t=o.txt();
   check(t.includes('Master Sheet'), 'there is a Master Sheet tab');
-  check(t.includes('Paused by Ana with Stop all'), 'says it is paused, and by whom');
+  check(t.includes('Paused by Ana (Stop all)'), 'says it is paused, and by whom');
   check(/73\s*Done\s*of 1077 dates/.test(t), 'done counts dates with nothing to analyse: 73 of 1077');
   check(t.includes('Paused for someone\'s date'), 'a preempted date reads as paused for someone');
   check(t.includes('Paused — goes first'), 'next up shows the paused date first');

@@ -63,6 +63,10 @@ def is_date(name: str) -> bool:
 # <project>/<project>/<date>, and a lab folder holding projects.
 DEPTH = 3
 IN_FLIGHT = ("dispatched", "queued", "running")
+# This many Master Sheet dates failing one after another means something is
+# wrong with the bench or the disks, not with the dates: it pauses itself
+# rather than mark the whole sheet failed.
+FAIL_STREAK = 3
 # States a date can be in. "paused": stopped for someone's date, by a restart
 # or by Stop all; it goes first when there is room again. "left_out": its
 # project was taken off the list on the Old projects page.
@@ -308,10 +312,20 @@ class MasterDB:
     def set_state(self, path: str, state: str, detail: Optional[str] = None, **cols: Any) -> None:
         sets = {"state": state, "detail": detail, "updated": _now(), **cols}
         if state in ("done", "failed", "nothing"):
-            sets.setdefault("finished", _now())
+            with self._lock:
+                was = self._db.execute("SELECT state FROM dates WHERE path=?", (path,)).fetchone()
+            if not was or was["state"] != state:
+                sets.setdefault("finished", _now())
         with self._lock:
             self._db.execute(f"UPDATE dates SET {', '.join(f'{k}=?' for k in sets)} WHERE path=?",
                              (*sets.values(), path))
+
+    def last_finished(self, n: int, since: str = "") -> list[dict]:
+        """The last `n` dates to finish (done or failed) after `since`, newest first."""
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM dates WHERE state IN ('done','failed') AND finished > ? "
+                                    "ORDER BY finished DESC LIMIT ?", (since, n)).fetchall()
+        return [dict(r) for r in rows]
 
     def get(self, path: str) -> Optional[dict]:
         with self._lock:
@@ -463,11 +477,25 @@ class Feeder:
 
     def pause(self, by: str) -> None:
         self.db.set_meta(paused_by=by or "someone", paused_at=_now())
-        LOG.warning("Old projects paused by %s; they carry on when someone presses Carry on", by)
+        LOG.warning("Master Sheet paused by %s; it carries on when someone presses Carry on", by)
 
     def carry_on(self) -> None:
-        self.db.set_meta(paused_by=None, paused_at=None)
+        # Failures before this do not count towards pausing again.
+        self.db.set_meta(paused_by=None, paused_at=None, carried_on_at=_now())
         self.wake()
+
+    def check_failures(self) -> bool:
+        """Pause when the last FAIL_STREAK dates to finish all failed. True if
+        it paused now."""
+        if self.paused_by:
+            return False
+        since = self.db.meta("carried_on_at") or ""
+        last = self.db.last_finished(FAIL_STREAK, since)
+        if len(last) < FAIL_STREAK or any(r["state"] != "failed" for r in last):
+            return False
+        self.pause(f"the bench itself, after {FAIL_STREAK} dates in a row failed "
+                   f"(last: {last[0]['project']} {last[0]['date']}: {(last[0]['detail'] or '')[:120]})")
+        return True
 
     # -- one pass --
     def tick(self) -> None:
@@ -478,6 +506,7 @@ class Feeder:
         self.preempt_for_people(w)
         cfg = w.cfg
         self.db.apply_skip(tuple(cfg.backfill_skip))
+        self.check_failures()
         if not cfg.backfill_enabled:
             self.status = "off"
             return
@@ -491,7 +520,7 @@ class Feeder:
         """Why no old date may start now, in words for the page; None if one may."""
         cfg = w.cfg
         if self.paused_by:
-            return f"paused by {self.paused_by} (Stop all)"
+            return f"paused by {self.paused_by}"
         if cfg.dry_run:
             return "test mode is on"
         if cfg.executor != "local":

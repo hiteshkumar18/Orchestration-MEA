@@ -3309,7 +3309,7 @@ function OldProjects({
   const c = s.counts || {},
     n = k => c[k] || 0,
     finished = n("done") + n("nothing");
-  const line = !s.enabled ? ["wait", "Off. Turn it on in Settings to work through these dates when the bench is free."] : s.paused_by ? ["wait", `Paused by ${s.paused_by} with Stop all. Nothing old starts until someone presses Carry on.`] : s.status === "ready" ? ["ok", s.running.length ? "Working through old dates. Anyone's date still goes first." : "On. The next old date starts when a Network slot is free and no one's date is waiting."] : ["wait", `On, but not starting anything: ${s.status}.`];
+  const line = !s.enabled ? ["wait", "Off. Turn it on in Settings to work through these dates when the bench is free."] : s.paused_by ? ["wait", `Paused by ${s.paused_by}. Nothing from the sheet starts until someone presses Carry on.`] : s.status === "ready" ? ["ok", s.running.length ? "Working through old dates. Anyone's date still goes first." : "On. The next old date starts when a Network slot is free and no one's date is waiting."] : ["wait", `On, but not starting anything: ${s.status}.`];
   const retry = paths => post("/api/backfill/retry", {
     paths
   }, r => [`${r.requeued} date${r.requeued === 1 ? "" : "s"} back in line`, "They start again when the bench is free."]);
@@ -3613,7 +3613,7 @@ function MasterSheetBrief({
     n = k => c[k] || 0,
     done = n("done") + n("nothing");
   const ok = m.enabled && !m.paused_by && m.status === "ready";
-  const say = !m.enabled ? "Off. Turn it on in Settings to analyse the sheet's dates when the bench is free." : m.paused_by ? `Paused by ${m.paused_by} with Stop all.` : ok ? m.running.length ? "Working through the sheet's dates. Anyone's date still goes first." : "On. The next date starts when a Network slot is free and no one's date is waiting." : `On, but not starting anything: ${m.status}.`;
+  const say = !m.enabled ? "Off. Turn it on in Settings to analyse the sheet's dates when the bench is free." : m.paused_by ? `Paused by ${m.paused_by}. Press Carry on in the Master Sheet tab when it is sorted.` : ok ? m.running.length ? "Working through the sheet's dates. Anyone's date still goes first." : "On. The next date starts when a Network slot is free and no one's date is waiting." : `On, but not starting anything: ${m.status}.`;
   const first = new Set(m.first || []);
   return React.createElement("div", {
     className: "sec"

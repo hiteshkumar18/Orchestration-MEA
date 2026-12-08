@@ -813,7 +813,7 @@ def api_stop(request: Request, cancel_running: bool = False):
     if cancel_running:
         # "Quiet" includes old projects: none starts again until someone
         # presses Carry on, on the Old projects page.
-        get_feeder().pause((_user(request) or {}).get("name") or "someone")
+        get_feeder().pause(f"{(_user(request) or {}).get('name') or 'someone'} (Stop all)")
         result = watcher.cancel_all()
         _audit(request, "stopped all analyses", _dates(result["runs"]) or "nothing was running")
         return {"ok": True, "running": watcher.is_running, **result}
