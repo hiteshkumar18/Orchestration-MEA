@@ -324,6 +324,10 @@ class JobConfig:
     backfill_sheet: str = "/mnt/benshalom-nas/raw_data/MaxTwo_Project_Master_Sheet_VERIFIED.xlsx"
     # No old date starts while the results disk has less than this free.
     backfill_min_free_gb: float = 1000.0
+    # Projects, as the sheet names them, to do before the rest, and to leave
+    # out. Set from the Old projects page.
+    backfill_first: list = field(default_factory=list)
+    backfill_skip: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.watch_dirs = [dict(e) for e in self.watch_dirs or [] if e.get("path")]
@@ -331,6 +335,9 @@ class JobConfig:
                             if (n or {}).get("node")]
         if self.executor not in ("local", "slurm"):
             self.executor = "local"
+        for k in ("backfill_first", "backfill_skip"):
+            names = [str(n).strip() for n in getattr(self, k) or [] if str(n).strip()]
+            setattr(self, k, list(dict.fromkeys(names)))
         if self.watch_dir:
             self.add_watch(self.watch_dir)
             self.watch_dir = ""
