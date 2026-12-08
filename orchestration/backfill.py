@@ -629,6 +629,14 @@ class Feeder:
             row = self.db.get(folder)
             if row is None:
                 continue
+            # Runs that all ended before the date was last decided here (put
+            # back in line after a failure, or found done in the results
+            # folder) are history: going by them would undo that, and count
+            # their failure again. Every way a run ends stamps completed_at.
+            ended = [_when(e.get("completed_at")) for e in jobs.values()]
+            if (not any(e.get("status") in IN_FLIGHT for e in jobs.values()) and all(ended)
+                    and max(ended) <= _when(row["updated"])):
+                continue
             state, detail, cols = self._date_state(jobs)
             if (state, detail) != (row["state"], row["detail"]) or any(
                     row.get(k) != v for k, v in cols.items()):
