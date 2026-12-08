@@ -749,6 +749,10 @@ class ListingTimeout(Exception):
     """A listing passed its deadline. Nothing is cached for that folder."""
 
 
+class SummaryError(Exception):
+    """A project summary could not be merged (Watcher._merge_summaries)."""
+
+
 def list_h5(run_dir: Path, h5_glob: str = "data.raw.h5",
             max_age: float = LISTING_TTL_SECONDS,
             deadline: Optional[float] = None) -> list[Path]:
@@ -1108,6 +1112,7 @@ class Watcher:
         # jointly take the disk below stage_min_free_gb.
         self._stage_reserved: dict[str, float] = {}
         self._stage_lock = threading.Lock()
+        self._summary_lock = threading.Lock()
         self.on_batch_done: Optional[Callable[[dict], None]] = None
         # Who pressed "Watch for new": dates the scan loop picks up are
         # recorded as started by them. {"name", "email"} or None.
@@ -2682,6 +2687,20 @@ class Watcher:
                      "a previous run", run_dir.name, len(moved))
         return moved
 
+    # Files, links and file times only (-a without permissions, group and
+    # owner), and no folder times. A folder can belong to another account (the
+    # results folder belongs to the lab's shared one) and a file to another
+    # group, and only the owner may change those: rsync then fails with code 23
+    # after copying every file. Each folder gives new files its own group.
+    RSYNC_ARGS = ("-rlt", "--omit-dir-times", "--partial")
+
+    # The pipeline keeps one file per project that every date adds to:
+    # <project>/<project>_y_max_summary.json, each recording's plot height
+    # (for --fixed-y). A copy made elsewhere (a cluster job, local staging)
+    # has only its own date in it, so copying it over the one here would lose
+    # every other date. It is merged instead.
+    SUMMARY = "*_y_max_summary.json"
+
     def _mirror(self, src: Path, dst: Path) -> None:
         """Copy a tree onto another, preferring rsync.
 
@@ -2690,6 +2709,12 @@ class Watcher:
         copied back more than once.
         """
         dst.mkdir(parents=True, exist_ok=True)
+        try:
+            self._copy_tree(src, dst)
+        finally:
+            self._merge_summaries(src, dst)
+
+    def _copy_tree(self, src: Path, dst: Path) -> None:
         rsync = shutil.which("rsync")
         if rsync:
             # binary/ is a well's uncompressed scratch copy (up to ~130 GB). It
@@ -2698,8 +2723,8 @@ class Watcher:
             # INPUT_DIR holds copies of the recordings (copy_input_first),
             # which are not results either.
             proc = subprocess.run(
-                [rsync, "-a", "--partial", "--exclude=binary/",
-                 f"--exclude=/{self.INPUT_DIR}/",
+                [rsync, *self.RSYNC_ARGS, "--exclude=binary/",
+                 f"--exclude=/{self.INPUT_DIR}/", f"--exclude={self.SUMMARY}",
                  f"{src}{os.sep}", f"{dst}{os.sep}"],
                 capture_output=True, text=True)
             if proc.returncode == 0:
@@ -2707,7 +2732,41 @@ class Watcher:
             LOG.warning("rsync failed (%s); falling back to a plain copy",
                         (proc.stderr.strip().splitlines() or ["?"])[-1])
         shutil.copytree(src, dst, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns("binary", self.INPUT_DIR))
+                        ignore=shutil.ignore_patterns("binary", self.INPUT_DIR, self.SUMMARY))
+
+    def _merge_summaries(self, src: Path, dst: Path) -> None:
+        """Add the project summaries in `src` to the ones in `dst`. Entries
+        are date -> chip -> recording -> value; the copied entries win. Any
+        problem raises SummaryError, so the copy counts as failed and its
+        source is kept; a file here that cannot be read is left as it is."""
+        def merge(have: dict, new: dict) -> None:
+            for k, v in new.items():
+                if isinstance(v, dict) and isinstance(have.get(k), dict):
+                    merge(have[k], v)
+                else:
+                    have[k] = v
+
+        for f in src.rglob(self.SUMMARY):
+            rel = f.relative_to(src)
+            if {"binary", self.INPUT_DIR} & set(rel.parts):
+                continue
+            target = dst / rel
+            try:
+                new = json.loads(f.read_text())
+                with self._summary_lock:
+                    try:
+                        have = json.loads(target.read_text())
+                    except FileNotFoundError:
+                        have = {}
+                    if not isinstance(new, dict) or not isinstance(have, dict):
+                        raise ValueError("not a summary file")
+                    merge(have, new)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+                    tmp.write_text(json.dumps(have, indent=2))
+                    os.replace(tmp, target)
+            except (OSError, ValueError) as exc:
+                raise SummaryError(f"{target}: {exc}") from exc
 
     def _mirror_unless_stopped(self, src: Path, dst: Path, key: str) -> bool:
         """_mirror, given up when the run is taken off the queue or the
@@ -2719,7 +2778,7 @@ class Watcher:
             return True
         dst.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryFile("w+") as err, subprocess.Popen(
-                [rsync, "-a", "--partial", "--exclude=binary/", f"--exclude=/{self.INPUT_DIR}/",
+                [rsync, *self.RSYNC_ARGS, "--exclude=binary/", f"--exclude=/{self.INPUT_DIR}/",
                  f"{src}{os.sep}", f"{dst}{os.sep}"],
                 stdout=subprocess.DEVNULL, stderr=err) as proc:
             while proc.poll() is None:
@@ -2941,7 +3000,7 @@ class Watcher:
             self._mirror(local, dest)
             LOG.info("%s: results copied in %s", run_dir.name,
                      _hms(time.time() - started))
-        except (OSError, shutil.Error) as exc:
+        except (OSError, shutil.Error, SummaryError) as exc:
             LOG.error("%s: could not copy staged results to %s (%s). They are "
                       "kept at %s — copy them across before re-running, or "
                       "that work is repeated.", run_dir.name, dest, exc, local)
@@ -3676,11 +3735,19 @@ class Watcher:
         dest = Path(self.cfg.output_dir)
         try:
             self._mirror(src, dest)
-        except (OSError, shutil.Error) as exc:
-            LOG.error("%s: could not copy results from %s: %s", run_dir.name, src, exc)
+        except SummaryError as exc:
+            LOG.error("%s: could not add the project summary from %s to the one here: %s",
+                      run_dir.name, src, exc)
             return None
-        missing = [rel for rel, size in files.items()
-                   if not (dest / rel).is_file() or (dest / rel).stat().st_size != size]
+        except (OSError, shutil.Error) as exc:
+            # The check below decides: a copy can complain about something
+            # other than the files (a folder it may not touch) and still have
+            # copied all of them.
+            LOG.warning("%s: the copy from %s reported a problem: %s", run_dir.name, src,
+                        str(exc)[:300])
+        # Summaries are merged, so they differ from the job's copy by design.
+        missing = [rel for rel, size in files.items() if not Path(rel).match(self.SUMMARY)
+                   and (not (dest / rel).is_file() or (dest / rel).stat().st_size != size)]
         if missing:
             LOG.error("%s: %d result file(s) did not arrive from %s, e.g. %s", run_dir.name,
                       len(missing), src, missing[0])
