@@ -375,6 +375,45 @@ class FeedTest(Bench):
         self.assertEqual(self.db_state(p / "P" / "250101"), "skipped")
 
 
+class RetryTest(Bench):
+    def test_failed_dates_put_back_in_line_are_checked_again(self):
+        dates = ["240101", "240102", "240103"]
+        p = self.project("P", dates)
+        self.row("P", p)
+        w = self.make()
+        ds = [p / "P" / d for d in dates]
+        works = w.build_command
+        w.build_command = lambda run_dir, job: [sys.executable, "-c", "raise SystemExit(1)"]
+        self.read()
+
+        def all_failed():
+            self.feeder.tick()
+            return "3 dates in a row failed" in self.feeder.status
+        self.assertTrue(self.wait_for(all_failed, 60), [self.db_state(d) for d in ds])
+
+        # The cause is fixed: two dates turn out to have their results after
+        # all (as when only the copy back failed), the third must run again.
+        w.build_command = works
+        for d in ds[:2]:
+            wells = self.out / "P" / d.name / "M07037" / "Network" / "000001" / "well000"
+            wells.mkdir(parents=True)
+            (wells / "network_results.json").write_text("{}")
+            act = self.out / "P" / "ActivityScan" / d.name / "M07037" / "000001"
+            act.mkdir(parents=True)
+            (act / "summary.json").write_text("{}")
+        self.assertEqual(self.feeder.db.retry([str(d) for d in ds]), 3)
+        self.feeder.carry_on()
+        self.feeder.tick()
+        self.assertEqual(self.feeder.status, "ready", "their old failures do not count again")
+        self.assertEqual([self.db_state(d) for d in ds], ["done", "done", "running"])
+        self.feeder.tick()
+        self.assertEqual([self.db_state(d) for d in ds[:2]], ["done", "done"], "and stay done")
+        self.assertTrue(self.wait_for(lambda: self.state(ds[2]).get("status") == "done"))
+        self.assertTrue(self.wait_for(
+            lambda: (self.feeder.tick(), self.db_state(ds[2]) == "done")[1], 30))
+        self.assertEqual(self.feeder.status, "ready")
+
+
 class PreemptTest(Bench):
     def test_a_persons_date_stops_an_old_one_which_carries_on_first(self):
         a = self.project("A", ["240101"])
