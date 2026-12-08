@@ -304,6 +304,10 @@ const JOB = {
     say: "On hold",
     k: "wait"
   },
+  preempted: {
+    say: "Paused for someone's date",
+    k: "wait"
+  },
   done: {
     say: "Done",
     k: "ok"
@@ -324,6 +328,7 @@ function folderState(jobs) {
   if (sts.includes("failed")) return "failed";
   if (sts.length && sts.every(s => s === "done")) return "done";
   if (sts.includes("interrupted")) return "interrupted";
+  if (sts.includes("preempted")) return "preempted";
   if (sts.includes("held")) return "held";
   return sts[0] || "waiting";
 }
@@ -337,6 +342,10 @@ function plainNote(job) {
   };
   if (job.status === "held") return {
     t: "Taken off the queue — press Resume to analyse it",
+    k: ""
+  };
+  if (job.status === "preempted") return {
+    t: "An old project, paused to make room for someone's date. It carries on by itself, keeping the wells it finished.",
     k: ""
   };
   if (job.status === "failed") {
@@ -1654,7 +1663,7 @@ const projCounts = c => {
   c = c || {};
   const n = (...k) => k.reduce((a, x) => a + (c[x] || 0), 0);
   return {
-    wait: n("waiting", "interrupted", "held", "detected"),
+    wait: n("waiting", "interrupted", "held", "preempted", "detected"),
     line: n("dispatched", "queued"),
     run: n("running"),
     done: n("done"),
@@ -2214,6 +2223,61 @@ function ClusterSettings({
     })
   }, "Every computer is ready. Save settings to start using the cluster.")))))));
 }
+function OldProjectsSettings({
+  cfg,
+  setT
+}) {
+  const on = !!cfg.backfill_enabled;
+  return React.createElement("div", {
+    className: "sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "Old projects"), React.createElement("div", {
+    className: "sec-d"
+  }, "Analyse every date on the lab's master sheet, oldest first, whenever the bench is free")), React.createElement("div", {
+    className: "card"
+  }, React.createElement("div", {
+    className: "card-b"
+  }, React.createElement(Switch, {
+    id: "bf-on",
+    checked: on,
+    onChange: v => setT("backfill_enabled", v),
+    label: "Analyse old projects when nobody needs the bench",
+    hint: on ? "On: when a Network slot is free and no one's date is waiting, the oldest date not yet analysed starts. Network analysis and Activity scan, without spike sorting. Anyone's date goes first: an old date in its way stops, and carries on later from where it was." : "Off: only dates people add or watch are analysed."
+  }), React.createElement("div", {
+    className: "row2",
+    style: {
+      marginTop: 12
+    }
+  }, React.createElement("div", {
+    className: "f"
+  }, React.createElement("label", {
+    className: "f-l",
+    htmlFor: "bf-sheet"
+  }, "Master sheet"), React.createElement("input", {
+    id: "bf-sheet",
+    className: "inp mono",
+    value: cfg.backfill_sheet || "",
+    onChange: e => setT("backfill_sheet", e.target.value),
+    placeholder: "/mnt/benshalom-nas/raw_data/MaxTwo_Project_Master_Sheet_VERIFIED.xlsx"
+  }), React.createElement("span", {
+    className: "hint-s"
+  }, "Only read, never changed. Read again by itself when it changes.")), React.createElement("div", {
+    className: "f"
+  }, React.createElement("label", {
+    className: "f-l",
+    htmlFor: "bf-free"
+  }, "Stop starting old dates when the results disk has less than (GB) free"), React.createElement("input", {
+    id: "bf-free",
+    className: "inp tnum",
+    type: "number",
+    min: "0",
+    value: cfg.backfill_min_free_gb ?? 1000,
+    onChange: e => setT("backfill_min_free_gb", e.target.value === "" ? "" : Number(e.target.value))
+  }))))));
+}
 function Field({
   spec,
   value,
@@ -2459,6 +2523,9 @@ function Settings({
     shared: shared,
     toast: toast,
     sorting: sorting && cfg.run_network
+  }), React.createElement(OldProjectsSettings, {
+    cfg: cfg,
+    setT: setT
   }), React.createElement("details", {
     className: "adv"
   }, React.createElement("summary", null, React.createElement("span", {
@@ -2720,6 +2787,7 @@ const RUN_SAY = {
   failed: ["Failed", "bad"],
   interrupted: ["Interrupted", "wait"],
   held: ["On hold", "wait"],
+  preempted: ["Paused for someone's date", "wait"],
   running: ["Analysing", "run"],
   dispatched: ["Starting", "queue"],
   queued: ["In line", "queue"],
@@ -3002,6 +3070,8 @@ function HistoryTable({
   }, "Interrupted"), React.createElement("option", {
     value: "held"
   }, "On hold"), React.createElement("option", {
+    value: "preempted"
+  }, "Paused for someone's date"), React.createElement("option", {
     value: "running,dispatched,queued"
   }, "Running or starting")), React.createElement("span", {
     className: "hint-s"
@@ -3045,6 +3115,352 @@ function HistoryTable({
     className: "btn sm",
     onClick: () => setLimit(l => l + 50)
   }, "Show more")));
+}
+const OLD_SAY = {
+  waiting: ["Waiting", "queue"],
+  running: ["Analysing", "run"],
+  paused: ["Paused — goes first", "wait"],
+  held: ["On hold", "wait"],
+  done: ["Done", "ok"],
+  failed: ["Failed", "bad"],
+  nothing: ["Nothing to analyse", "wait"],
+  skipped: ["On the watch list", "wait"],
+  gone: ["Not on the sheet", "wait"]
+};
+const oldSay = st => OLD_SAY[st] || [st || "—", "wait"];
+const shortPath = p => (p || "").replace(/^.*\/rbs_maxtwo_desktop\//, "");
+function OldProjects({
+  user,
+  toast,
+  goSettings
+}) {
+  const [s, setS] = useState(null);
+  const [list, setList] = useState(null);
+  const [f, setF] = useState({
+    state: "",
+    q: ""
+  });
+  const [limit, setLimit] = useState(100);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => {
+    if (!document.hidden) api("/api/backfill").then(setS).catch(() => {});
+  }, []);
+  const loadList = useCallback(() => {
+    const q = new URLSearchParams({
+      ...f,
+      limit: String(limit)
+    }).toString();
+    api("/api/backfill/dates?" + q).then(setList).catch(() => setList({
+      total: 0,
+      dates: []
+    }));
+  }, [f, limit]);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, [load]);
+  useEffect(() => {
+    loadList();
+    const t = setInterval(() => {
+      if (!document.hidden) loadList();
+    }, 15000);
+    return () => clearInterval(t);
+  }, [loadList]);
+  const post = async (path, body, say) => {
+    setBusy(true);
+    try {
+      const r = await api(path, {
+        method: "POST",
+        body: JSON.stringify(body || {})
+      });
+      if (say) toast(...say(r));
+      load();
+      loadList();
+    } catch (e) {
+      toast("Could not do that", e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!s) return React.createElement("div", {
+    className: "skel",
+    style: {
+      height: 240
+    }
+  });
+  const c = s.counts || {},
+    n = k => c[k] || 0,
+    finished = n("done") + n("nothing");
+  const line = !s.enabled ? ["wait", "Off. Turn it on in Settings to work through these dates when the bench is free."] : s.paused_by ? ["wait", `Paused by ${s.paused_by} with Stop all. Nothing old starts until someone presses Carry on.`] : s.status === "ready" ? ["ok", s.running.length ? "Working through old dates. Anyone's date still goes first." : "On. The next old date starts when a Network slot is free and no one's date is waiting."] : ["wait", `On, but not starting anything: ${s.status}.`];
+  const retry = paths => post("/api/backfill/retry", {
+    paths
+  }, r => [`${r.requeued} date${r.requeued === 1 ? "" : "s"} back in line`, "They start again when the bench is free."]);
+  return React.createElement("div", {
+    className: "rise"
+  }, React.createElement("div", {
+    className: "slots"
+  }, React.createElement("span", {
+    className: "dot " + line[0]
+  }), line[1], React.createElement("span", {
+    style: {
+      marginLeft: "auto",
+      display: "flex",
+      gap: 8,
+      flexWrap: "wrap"
+    }
+  }, s.paused_by && React.createElement("button", {
+    className: "btn sm ink",
+    disabled: !user || busy,
+    onClick: () => post("/api/backfill/carry-on", {}, () => ["Old projects carry on", "The next one starts when the bench is free."])
+  }, "Carry on"), React.createElement("button", {
+    className: "btn sm",
+    disabled: !user || busy || s.reading,
+    onClick: () => post("/api/backfill/read", {}, r => r.started ? ["Reading the master sheet", "Listing every date takes a few minutes."] : ["Already reading it", ""])
+  }, React.createElement(Again, {
+    s: 13
+  }), " ", s.reading ? "Reading the sheet…" : "Read the sheet again"), React.createElement("button", {
+    className: "btn sm",
+    onClick: goSettings
+  }, "Settings"))), React.createElement("div", {
+    className: "tally"
+  }, [["done", finished, "Done", `of ${s.total} dates`], ["wait", n("waiting") + n("paused"), "Waiting", n("paused") ? `${n("paused")} paused` : "dates"], ["run", n("running"), "Analysing", "dates"], ["bad", n("failed"), "Failed", "dates"]].map(([k, v, l, sub]) => React.createElement("div", {
+    className: "tal",
+    key: k,
+    "data-k": k,
+    "data-on": v > 0
+  }, React.createElement("div", {
+    className: "tal-v"
+  }, v), React.createElement("div", {
+    className: "tal-k"
+  }, l, " ", React.createElement("span", {
+    className: "hint-s"
+  }, sub))))), s.total > 0 && React.createElement("div", {
+    className: "bar",
+    style: {
+      marginTop: -16,
+      marginBottom: 28
+    }
+  }, React.createElement("i", {
+    style: {
+      width: `${Math.max(1, Math.round(100 * finished / s.total))}%`
+    }
+  })), React.createElement("div", {
+    className: "sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "Running now"), React.createElement("div", {
+    className: "sec-d"
+  }, s.running.length ? "Old dates being analysed or paused for someone's date" : "No old date is being analysed")), s.running.length > 0 && React.createElement("div", {
+    className: "tw"
+  }, React.createElement("table", {
+    className: "tbl"
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null, "Analysis"), React.createElement("th", null, "State"), React.createElement("th", null, "Note"))), React.createElement("tbody", null, s.running.map(r => {
+    const dt = prettyDate(r.date),
+      {
+        say,
+        k
+      } = jobInfo(r.status);
+    return React.createElement("tr", {
+      key: r.key
+    }, React.createElement("td", null, React.createElement("b", null, dt.big), " ", React.createElement("span", {
+      className: "hint-s"
+    }, dt.year)), React.createElement("td", null, prettyProject(r.project)), React.createElement("td", null, jobName(r.job)), React.createElement("td", null, React.createElement("span", {
+      className: "stamp " + k
+    }, say)), React.createElement("td", {
+      className: "hint-s"
+    }, r.detail || ""));
+  }))))), s.failed.length > 0 && React.createElement("div", {
+    className: "sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "Failed"), React.createElement("div", {
+    className: "sec-d"
+  }, "Not tried again by themselves. Fix the cause, then put them back in line."), React.createElement("button", {
+    className: "btn sm",
+    style: {
+      marginLeft: "auto"
+    },
+    disabled: !user || busy,
+    onClick: () => retry(s.failed.map(d => d.path))
+  }, "Try all again")), React.createElement("div", {
+    className: "tw"
+  }, React.createElement("table", {
+    className: "tbl"
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null, "Why"), React.createElement("th", null))), React.createElement("tbody", null, s.failed.map(d => {
+    const dt = prettyDate(d.date);
+    return React.createElement("tr", {
+      key: d.path
+    }, React.createElement("td", null, React.createElement("b", null, dt.big), " ", React.createElement("span", {
+      className: "hint-s"
+    }, dt.year)), React.createElement("td", null, prettyProject(d.project), React.createElement("div", {
+      className: "hint-s mono"
+    }, shortPath(d.path))), React.createElement("td", {
+      className: "hint-s"
+    }, d.detail), React.createElement("td", null, React.createElement("button", {
+      className: "btn ghost sm",
+      disabled: !user || busy,
+      onClick: () => retry([d.path])
+    }, "Try again")));
+  }))))), React.createElement("div", {
+    className: "sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "Next up"), React.createElement("div", {
+    className: "sec-d"
+  }, "Paused dates first, then the oldest recordings")), s.next.length === 0 ? React.createElement("div", {
+    className: "hint"
+  }, s.total ? "Nothing left to start." : "No dates yet. The master sheet has not been read.") : React.createElement("div", {
+    className: "tw"
+  }, React.createElement("table", {
+    className: "tbl"
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null, "Folder"), React.createElement("th", null, "State"))), React.createElement("tbody", null, s.next.map(d => {
+    const dt = prettyDate(d.date),
+      [say, k] = oldSay(d.state);
+    return React.createElement("tr", {
+      key: d.path
+    }, React.createElement("td", null, React.createElement("b", null, dt.big), " ", React.createElement("span", {
+      className: "hint-s"
+    }, dt.year)), React.createElement("td", null, prettyProject(d.project)), React.createElement("td", {
+      className: "hint-s mono"
+    }, shortPath(d.path)), React.createElement("td", null, React.createElement("span", {
+      className: "stamp " + k
+    }, say)));
+  }))))), React.createElement("div", {
+    className: "sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "Every date"), React.createElement("div", {
+    className: "sec-d"
+  }, "Oldest first")), React.createElement("div", {
+    className: "card"
+  }, React.createElement("div", {
+    className: "card-b"
+  }, React.createElement("div", {
+    className: "filters"
+  }, React.createElement("select", {
+    className: "sel",
+    value: f.state,
+    onChange: e => {
+      setLimit(100);
+      setF({
+        ...f,
+        state: e.target.value
+      });
+    },
+    "aria-label": "State"
+  }, React.createElement("option", {
+    value: ""
+  }, "Any state"), Object.entries(OLD_SAY).map(([k, [l]]) => React.createElement("option", {
+    key: k,
+    value: k
+  }, l, c[k] ? ` (${c[k]})` : ""))), React.createElement("input", {
+    className: "inp",
+    style: {
+      maxWidth: 260
+    },
+    placeholder: "Find a project or folder",
+    value: f.q,
+    onChange: e => {
+      setLimit(100);
+      setF({
+        ...f,
+        q: e.target.value
+      });
+    },
+    "aria-label": "Find a project or folder"
+  }), React.createElement("span", {
+    className: "hint-s"
+  }, list ? `${list.total} date${list.total === 1 ? "" : "s"}` : "…")), !list ? React.createElement("div", {
+    className: "skel",
+    style: {
+      height: 120
+    }
+  }) : list.dates.length === 0 ? React.createElement("div", {
+    className: "hint",
+    style: {
+      padding: "10px 2px"
+    }
+  }, "No dates match.") : React.createElement("div", {
+    className: "tw"
+  }, React.createElement("table", {
+    className: "tbl"
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null, "Folder"), React.createElement("th", null, "State"), React.createElement("th", null, "Note"))), React.createElement("tbody", null, list.dates.map(d => {
+    const dt = prettyDate(d.date),
+      [say, k] = oldSay(d.state);
+    return React.createElement("tr", {
+      key: d.path
+    }, React.createElement("td", null, React.createElement("b", null, dt.big), " ", React.createElement("span", {
+      className: "hint-s"
+    }, dt.year)), React.createElement("td", null, prettyProject(d.project)), React.createElement("td", {
+      className: "hint-s mono"
+    }, shortPath(d.path)), React.createElement("td", null, React.createElement("span", {
+      className: "stamp " + k
+    }, say)), React.createElement("td", {
+      className: "hint-s"
+    }, d.detail || "", d.finished && d.state !== "waiting" ? ` · ${ago(d.finished)}` : ""));
+  })))), list && list.total > list.dates.length && React.createElement("div", {
+    style: {
+      marginTop: 10
+    }
+  }, React.createElement("button", {
+    className: "btn sm",
+    onClick: () => setLimit(l => l + 200)
+  }, "Show more"))))), React.createElement("div", {
+    className: "sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "The master sheet"), React.createElement("div", {
+    className: "sec-d"
+  }, s.last_read ? `Read ${ago(s.last_read)}: ${s.maxtwo_rows} MaxTwo rows of ${s.sheet_rows}` : "Not read yet")), React.createElement("div", {
+    className: "card"
+  }, React.createElement("div", {
+    className: "card-b"
+  }, React.createElement("div", {
+    className: "hint-s mono",
+    style: {
+      marginBottom: 8
+    }
+  }, s.sheet), s.read_error && React.createElement(Callout, {
+    kind: "red",
+    icon: React.createElement(Alert, {
+      s: 17
+    })
+  }, "Could not read it: ", s.read_error), s.rows_without_dates.length > 0 && React.createElement("details", {
+    className: "adv"
+  }, React.createElement("summary", null, React.createElement("span", {
+    className: "chev"
+  }, React.createElement(Chev, {
+    s: 14
+  })), s.rows_without_dates.length, " row", s.rows_without_dates.length === 1 ? "" : "s", " with no dates to analyse"), React.createElement("div", {
+    className: "tw",
+    style: {
+      marginTop: 8
+    }
+  }, React.createElement("table", {
+    className: "tbl"
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Name on the sheet"), React.createElement("th", null, "Folder"), React.createElement("th", null, "Why"))), React.createElement("tbody", null, s.rows_without_dates.map(r => React.createElement("tr", {
+    key: r.name + r.folder
+  }, React.createElement("td", null, r.name), React.createElement("td", {
+    className: "hint-s mono"
+  }, shortPath(r.folder) || r.raw), React.createElement("td", {
+    className: "hint-s"
+  }, r.note))))))), React.createElement("div", {
+    className: "hint-s",
+    style: {
+      marginTop: 8
+    }
+  }, "MaxOne computers' rows are left out. Copies of a project on two drives are analysed once.")))));
 }
 function Dashboard({
   user,
@@ -3285,9 +3701,9 @@ function RunDetail({
     setErr("");
     const load = () => api("/api/history/" + id).then(x => {
       setD(x);
-      if (!["done", "failed", "interrupted", "detected", "held"].includes(x.status) && !t) t = setInterval(() => {
+      if (!["done", "failed", "interrupted", "detected", "held", "preempted"].includes(x.status) && !t) t = setInterval(() => {
         if (!document.hidden) load();
-      }, 5000);else if (["done", "failed", "interrupted", "detected", "held"].includes(x.status) && t) {
+      }, 5000);else if (["done", "failed", "interrupted", "detected", "held", "preempted"].includes(x.status) && t) {
         clearInterval(t);
         t = null;
       }
@@ -3384,7 +3800,7 @@ function RunDetail({
     className: "tal"
   }, React.createElement("div", {
     className: "tal-k"
-  }, ["done", "failed", "interrupted", "held"].includes(d.status) ? "Took" : "Running for"), React.createElement("div", {
+  }, ["done", "failed", "interrupted", "held", "preempted"].includes(d.status) ? "Took" : "Running for"), React.createElement("div", {
     className: "rd-v"
   }, d.elapsed_s != null ? dur(d.elapsed_s) : "—")), React.createElement("div", {
     className: "tal"
@@ -3413,7 +3829,7 @@ function RunDetail({
     }
   }, React.createElement(Callout, {
     kind: "blue"
-  }, d.live_detail)), d.job === "network" && !["done", "failed", "interrupted", "held"].includes(d.status) && React.createElement("div", {
+  }, d.live_detail)), d.job === "network" && !["done", "failed", "interrupted", "held", "preempted"].includes(d.status) && React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
     className: "sec-h"
@@ -3632,7 +4048,7 @@ function App({
   const [cfg, setCfg] = useState(null);
   const [status, setStatus] = useState(null);
   const [fatal, setFatal] = useState("");
-  const VIEWS = ["dashboard", "progress", "add", "reports", "settings"];
+  const VIEWS = ["dashboard", "progress", "add", "reports", "old", "settings"];
   const [tab, setTab] = useState(() => {
     const h = location.hash.slice(1);
     if (VIEWS.includes(h)) return h;
@@ -3867,7 +4283,7 @@ function App({
   const projects = status?.projects || cfg.watch_dirs || [];
   const watchingN = projects.filter(p => !p.paused).length;
   const tally = {
-    wait: folders.filter(f => ["dispatched", "waiting", "interrupted", "detected", "held"].includes(folderState(f.jobs))).length,
+    wait: folders.filter(f => ["dispatched", "waiting", "interrupted", "detected", "held", "preempted"].includes(folderState(f.jobs))).length,
     run: folders.filter(f => folderState(f.jobs) === "running").length,
     done: folders.filter(f => folderState(f.jobs) === "done").length,
     bad: folders.filter(f => folderState(f.jobs) === "failed").length
@@ -3902,6 +4318,9 @@ function App({
     nwb_convert: !!cfg.nwb_convert,
     nwb_python: cfg.nwb_python || "",
     nwb_compression: cfg.nwb_compression || "gzip",
+    backfill_enabled: !!cfg.backfill_enabled,
+    backfill_sheet: cfg.backfill_sheet || "",
+    backfill_min_free_gb: Number(cfg.backfill_min_free_gb ?? 1000),
     ...("executor" in cfg ? {
       executor: cfg.executor || "local",
       slurm_nodes: (cfg.slurm_nodes || []).filter(n => (n.node || "").trim()),
@@ -4096,7 +4515,7 @@ function App({
     setTab(k);
     history.pushState(null, "", "#" + k);
   };
-  const TABS = [["dashboard", "Dashboard"], ["progress", "Progress", folders.length], ["add", "Add recordings"], ["reports", "AI report", Object.keys(reports).length], ["settings", "Settings"]];
+  const TABS = [["dashboard", "Dashboard"], ["progress", "Progress", folders.length], ["add", "Add recordings"], ["reports", "AI report", Object.keys(reports).length], ["old", "Old projects"], ["settings", "Settings"]];
   return React.createElement("div", {
     className: "wrap"
   }, React.createElement("h1", {
@@ -4219,6 +4638,10 @@ function App({
     cfg: cfg,
     reports: reports,
     toast: toast
+  }), !runId && tab === "old" && React.createElement(OldProjects, {
+    user: user,
+    toast: toast,
+    goSettings: () => setTab("settings")
   }), !runId && tab === "settings" && React.createElement(Settings, {
     cfg: cfg,
     setCfg: setCfg,

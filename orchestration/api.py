@@ -66,6 +66,7 @@ from watcher import (  # noqa: E402
     path_is_within, same_path, true_case,
 )
 import handoff  # noqa: E402
+import backfill  # noqa: E402
 from accounts import Accounts  # noqa: E402
 
 LOG = logging.getLogger("mea.api")
@@ -116,6 +117,20 @@ WORK_DIR = DEFAULT_WORK_DIR
 CONFIG_PATH = WORK_DIR / "job.json"
 _watcher: Optional[Watcher] = None
 _events: list[dict] = []
+# Old projects from the master sheet (backfill.py). One loop for the server;
+# it fetches the current watcher on every pass, since saving can replace it.
+_feeder: Optional[backfill.Feeder] = None
+_feeder_lock = threading.Lock()
+
+
+def get_feeder() -> backfill.Feeder:
+    """The old-projects loop and its master database (not started here)."""
+    global _feeder
+    if _feeder is None:
+        with _feeder_lock:
+            if _feeder is None:
+                _feeder = backfill.Feeder(get_watcher, backfill.MasterDB(WORK_DIR / "master.sqlite"))
+    return _feeder
 
 # --------------------------------------------------------------------------- #
 # Who is using the page
@@ -290,10 +305,15 @@ class ConfigPayload(BaseModel):
     slurm_hours: Optional[float] = None
     slurm_max_jobs: Optional[int] = None
     slurm_gpu_node: Optional[str] = None
+    # Old projects from the master sheet. None keeps what is set, as above.
+    backfill_enabled: Optional[bool] = None
+    backfill_sheet: Optional[str] = None
+    backfill_min_free_gb: Optional[float] = None
 
 
 CLUSTER_FIELDS = ("executor", "slurm_nodes", "slurm_nas_here", "slurm_cpus", "slurm_mem_gb",
                   "slurm_hours", "slurm_max_jobs", "slurm_gpu_node")
+BACKFILL_FIELDS = ("backfill_enabled", "backfill_sheet", "backfill_min_free_gb")
 
 
 class BrowsePayload(BaseModel):
@@ -412,7 +432,7 @@ def api_get_config():
         "nwb_convert": cfg.nwb_convert,
         "nwb_python": cfg.nwb_python,
         "nwb_compression": cfg.nwb_compression,
-        **{k: getattr(cfg, k) for k in CLUSTER_FIELDS},
+        **{k: getattr(cfg, k) for k in CLUSTER_FIELDS + BACKFILL_FIELDS},
         "slurm_client": cfg.slurm_client,
         "cluster_ready": os.access(cfg.slurm_client, os.X_OK),
     }
@@ -472,14 +492,16 @@ def api_set_config(payload: ConfigPayload, request: Request):
     # watchdog, the run-time cap and the like. The page does not send them,
     # so building the config from the page alone put them back to their
     # defaults on every save. Keep what is set now.
-    sent = (set(ConfigPayload.model_fields) - set(CLUSTER_FIELDS)) | {"work_dir"}
+    sent = (set(ConfigPayload.model_fields) - set(CLUSTER_FIELDS) - set(BACKFILL_FIELDS)) | {"work_dir"}
     for f in dataclasses.fields(JobConfig):
         if f.name not in sent:
             setattr(cfg, f.name, getattr(watcher.cfg, f.name))
-    for k in CLUSTER_FIELDS:
+    for k in CLUSTER_FIELDS + BACKFILL_FIELDS:
         v = getattr(payload, k)
         if v is not None:
             setattr(cfg, k, v)
+    cfg.backfill_sheet = (cfg.backfill_sheet or "").strip() or backfill.DEFAULT_SHEET
+    cfg.backfill_min_free_gb = max(0.0, float(cfg.backfill_min_free_gb or 0))
     cfg.__post_init__()
     errors = cfg.validate()
     if errors:
@@ -534,7 +556,9 @@ def api_set_config(payload: ConfigPayload, request: Request):
     _audit(request, "saved the settings",
            f"results {cfg.output_dir or '—'}; "
            f"analyses {', '.join(cfg.enabled_jobs()) or 'none'}; "
-           f"network analyses run {'on the cluster' if cfg.on_cluster('network') else 'here'}")
+           f"network analyses run {'on the cluster' if cfg.on_cluster('network') else 'here'}; "
+           f"old projects {'on' if cfg.backfill_enabled else 'off'}")
+    get_feeder().wake()
     return {"ok": True, "saved_to": str(CONFIG_PATH), "cleared_detected": cleared}
 
 
@@ -784,6 +808,9 @@ def api_stop(request: Request, cancel_running: bool = False):
     """
     watcher = get_watcher()
     if cancel_running:
+        # "Quiet" includes old projects: none starts again until someone
+        # presses Carry on, on the Old projects page.
+        get_feeder().pause((_user(request) or {}).get("name") or "someone")
         result = watcher.cancel_all()
         _audit(request, "stopped all analyses", _dates(result["runs"]) or "nothing was running")
         return {"ok": True, "running": watcher.is_running, **result}
@@ -1151,6 +1178,52 @@ def _run_detail(run: dict, light: bool = False) -> dict:
     out["outputs"] = run_outputs(w.cfg.output_dir, run["folder"], run.get("job") or "network",
                                  run.get("log"), reports)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Routes — old projects (master sheet)
+# --------------------------------------------------------------------------- #
+class BackfillPathsPayload(BaseModel):
+    paths: list[str] = []
+
+
+@app.get("/api/backfill")
+def api_backfill():
+    """The old projects: counts, what runs now, what comes next, problems."""
+    return get_feeder().summary(get_watcher())
+
+
+@app.get("/api/backfill/dates")
+def api_backfill_dates(state: str = "", q: str = "", limit: int = 200, offset: int = 0):
+    return get_feeder().db.list(state=state, q=q.strip(), limit=max(1, min(limit, 1000)),
+                                offset=max(0, offset))
+
+
+@app.post("/api/backfill/read")
+def api_backfill_read(request: Request):
+    """Read the master sheet again now (it is re-read by itself when it changes)."""
+    started = get_feeder().read_sheet_now(background=True)
+    if started:
+        _audit(request, "read the master sheet again")
+    return {"ok": True, "started": started}
+
+
+@app.post("/api/backfill/retry")
+def api_backfill_retry(payload: BackfillPathsPayload, request: Request):
+    """Failed old dates back in line, after the cause has been fixed."""
+    n = get_feeder().db.retry(payload.paths)
+    if n:
+        _audit(request, "put old dates back in line", _dates(payload.paths))
+        get_feeder().wake()
+    return {"ok": True, "requeued": n}
+
+
+@app.post("/api/backfill/carry-on")
+def api_backfill_carry_on(request: Request):
+    """Undo the pause Stop all put on old projects."""
+    get_feeder().carry_on()
+    _audit(request, "let old projects carry on")
+    return {"ok": True}
 
 
 @app.get("/api/history")
@@ -1848,6 +1921,10 @@ def main() -> None:
     LOG.info("  Open this in your browser:  http://%s:%s", url_host, a.port)
     LOG.info("  (do not open index.html directly — it must be served)")
     LOG.info("=" * 58)
+
+    # Old projects: the loop starts now and does nothing until they are
+    # turned on in Settings.
+    get_feeder().start()
 
     import uvicorn
     uvicorn.run(app, host=a.host, port=a.port, log_level="warning")

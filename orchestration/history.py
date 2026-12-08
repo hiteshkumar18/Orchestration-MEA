@@ -22,8 +22,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-# A run is open until one of these. "held": taken off the queue by hand.
-TERMINAL = {"done", "failed", "interrupted", "detected", "held"}
+# A run is open until one of these. "held": taken off the queue by hand;
+# "preempted": an old project paused for someone's date (started again later).
+TERMINAL = {"done", "failed", "interrupted", "detected", "held", "preempted"}
 # Statuses that begin a new run.
 STARTS = {"dispatched", "detected"}
 
@@ -131,7 +132,7 @@ class RunHistory:
             # Interrupted and held only ever close a run; on their own they
             # are not one (an interrupted date put on hold ran nothing new).
             starts = status in STARTS or (status in TERMINAL and run_id is None
-                                          and status not in ("interrupted", "held"))
+                                          and status not in ("interrupted", "held", "preempted"))
             if starts and (run_id is None or status in STARTS):
                 if run_id is not None and status in STARTS:
                     # A new dispatch while one is open: the old one was abandoned.
