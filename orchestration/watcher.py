@@ -3089,8 +3089,7 @@ class Watcher:
                        cmd: list[str], log_path: Path) -> None:
         label = JOB_LABELS.get(job, job)
         slot = self._slots.get(job)
-        limit = (self.cfg.max_concurrent_network if job == JOB_NETWORK
-                 else self.cfg.max_concurrent_activity)
+        limit = self.slot_count(job)
 
         # Check the GPU before taking the slot, not after. A job that fails
         # here has not blocked anything; one that hangs after taking the slot
@@ -3714,6 +3713,13 @@ class Watcher:
         for key, e in entries:
             run_dir = Path(key.split("::")[0])
             job = e.get("job", JOB_NETWORK)
+            # Its place in the order is kept only in memory: an old project's
+            # date must still make way for people after the restart.
+            with self._line_cv:
+                if e.get("backfill"):
+                    self._backfill.add(key)
+                elif e.get("priority"):
+                    self._priority.add(key)
             slot = self._slots.get(job)
             took = slot.acquire(blocking=False) if slot is not None else False
             LOG.info("%s: following cluster job %s again after the restart", run_dir.name,

@@ -456,6 +456,32 @@ class OldProjectsTest(Base):
         self.assertEqual(feeder.preempt_for_people(w), [])
 
 
+    def test_after_a_restart_old_dates_still_make_way(self):
+        # Which dates are old projects' was kept only in memory: after a
+        # restart the bench took them for people's dates and nothing made way.
+        from backfill import Feeder, MasterDB
+        old = self.project("Old", ["230101"])
+        u = self.project("U", ["261201"])
+        (self.repo / "seconds" / "230101").write_text("60")
+        w = self.make(slurm_max_jobs=1)
+        a = next(old.iterdir())
+        w.dispatch(a, JOB_NETWORK, user={"name": "Master sheet", "email": ""}, backfill=True)
+        self.assertTrue(self.wait_for(lambda: self.st(w, a).get("status") == "running", 30))
+        w._halt.set()                              # the server stops; the job carries on
+        time.sleep(1.5)
+        w2 = self.make(reconcile=True, slurm_max_jobs=1)
+        self.assertTrue(w2.is_backfill(w2.state_key(a.resolve(), JOB_NETWORK)))
+        feeder = Feeder(lambda: w2, MasterDB(self.root / "work" / "master.sqlite"))
+        person = u / "261201"
+        w2.dispatch(person, JOB_NETWORK, user={"name": "Ana", "email": "ana@lab.org"})
+        self.assertTrue(self.wait_for(lambda: feeder.preempt_for_people(w2) or
+                                      self.st(w2, a).get("status") == "preempted", 10))
+        self.assertTrue(self.wait_for(lambda: self.st(w2, person).get("status") == "done", 60),
+                        self.st(w2, person))
+        self.assertEqual(self.st(w2, a).get("status"), "preempted")
+        self.assertEqual(self.submitted(), 2, "the old date was followed, not sent again")
+
+
 class StopsAndLeftoversTest(Base):
     """Scratch copies on the cluster's computers never outlive their job."""
 

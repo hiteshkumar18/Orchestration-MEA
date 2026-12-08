@@ -486,6 +486,22 @@ class PreemptTest(Bench):
         self.assertEqual(self.state(da)["status"], "running", "the other carries on")
         self.assertTrue(self.wait_for(
             lambda: self.state(u / "U" / "261201").get("status") == "done"))
+    def test_no_old_date_starts_while_a_persons_date_is_not_running_yet(self):
+        # On the cluster a person's date leaves the line before it is sent:
+        # earlier results are copied for it first. An old date started then
+        # reached the cluster's queue first and took the computer.
+        p = self.project("P", ["250101"])
+        self.row("P", p)
+        w = self.make()
+        self.read()
+        person = str(self.root / "U" / "U" / "261201") + "::" + JOB_NETWORK
+        for status in ("dispatched", "queued"):
+            w.state.update(person, status=status, job=JOB_NETWORK)
+            self.assertIsNone(self.feeder.feed(w), status)
+            self.assertEqual(self.db_state(p / "P" / "250101"), "waiting")
+        w.state.update(person, status="running")
+        self.assertIsNotNone(self.feeder.feed(w), "once it runs, the free slot is used")
+
     def test_every_slot_the_bench_has_is_used(self):
         # On the cluster the bench hands Slurm three dates at once (one per
         # computer), whatever the local limit says.

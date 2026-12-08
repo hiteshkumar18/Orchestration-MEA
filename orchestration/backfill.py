@@ -704,8 +704,12 @@ class Feeder:
         line = w.line_now(JOB_NETWORK)
         if line:          # anyone waiting, a person or an old date already started
             return None
-        if self._people_waiting(w, w.state.all())[1]:
-            return None   # a person's date waits in the cluster's queue for a computer
+        if any(k.endswith("::" + JOB_NETWORK) and not w.is_backfill(k)
+               and e.get("status") in ("dispatched", "queued") for k, e in w.state.all().items()):
+            # A person's date not running yet: in line, being got ready for
+            # the cluster, or in its queue. An old date started now could be
+            # sent to the cluster first and take the computer it needs.
+            return None
         if w.slots_in_use(JOB_NETWORK) + len(w.being_preempted()) >= w.slot_count(JOB_NETWORK):
             return None
         entries = w.state.all()
