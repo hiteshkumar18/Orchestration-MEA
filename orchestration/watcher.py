@@ -3005,6 +3005,15 @@ class Watcher:
     def is_backfill(self, key: str) -> bool:
         return key in self._backfill
 
+    def slot_count(self, job: str) -> int:
+        """How many of this kind run at once: on the cluster, how many dates
+        are handed to it."""
+        slot = self._slots.get(job)
+        if slot is not None and hasattr(slot, "size"):
+            return slot.size
+        return max(1, self.cfg.max_concurrent_network if job == JOB_NETWORK
+                   else self.cfg.max_concurrent_activity)
+
     def slots_in_use(self, job: str) -> int:
         """Slots taken, counting a job in its GPU cool-down: it holds its slot
         before it counts as running."""
@@ -3433,6 +3442,11 @@ class Watcher:
         # machine's results folder.
         try:
             out.mkdir(parents=True)
+            # The well check goes with the job (see slurm_backend.job_script).
+            gate = out / ".gate"
+            gate.mkdir()
+            for f in (WELL_GATE, WELL_GATE.parent / "checkpoints.py"):
+                shutil.copy2(f, gate / f.name)
             for existing in self._output_roots_for(run_dir):
                 rel = existing.relative_to(Path(self.cfg.output_dir))
                 self.state.update(key, detail="copying earlier results for the cluster")
@@ -3478,6 +3492,7 @@ class Watcher:
         job_id = str(got.get("job_id") or "")
         self.state.update(key, status="queued", slurm_job_id=job_id, slurm_token=token,
                           slurm_log=got.get("log"), slurm_out=str(out), worker=None,
+                          slurm_sent_at=_now(),
                           detail="waiting in the cluster queue")
         with open(log_path, "w") as fh:
             fh.write(f"cluster job {job_id} ({token}), sent {_now()}\n")
