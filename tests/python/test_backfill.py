@@ -414,6 +414,25 @@ class RetryTest(Bench):
         self.assertEqual(self.feeder.status, "ready")
 
 
+    def test_a_run_that_ends_before_its_date_is_marked_running_is_followed(self):
+        p = self.project("P", ["240101"])
+        self.row("P", p)
+        w = self.make()
+        d = p / "P" / "240101"
+
+        def fails_at_once(run_dir, job, **kw):
+            # As a cluster date that is not on the NAS: failed before
+            # dispatch returns, so before the date is marked running.
+            w.state.update(w.state_key(run_dir.resolve(), job), status="failed", backfill=True,
+                           completed_at=backfill._now(), error="this date is not on the NAS")
+        w.dispatch = fails_at_once
+        self.read()
+        self.feeder.tick()
+        self.assertEqual(self.db_state(d), "running")
+        self.feeder.tick()
+        self.assertEqual(self.db_state(d), "failed", "not left running for ever")
+
+
 class PreemptTest(Bench):
     def test_a_persons_date_stops_an_old_one_which_carries_on_first(self):
         a = self.project("A", ["240101"])
