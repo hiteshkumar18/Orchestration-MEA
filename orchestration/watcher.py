@@ -1237,6 +1237,9 @@ class Watcher:
         # (started at the end of __init__) instead of running it twice.
         self._to_adopt = [(k, e) for k, e in stale if e.get("slurm_job_id") and e.get("slurm_token")]
         stale = [(k, e) for k, e in stale if not (e.get("slurm_job_id") and e.get("slurm_token"))]
+        # What this start cut short, for resume_interrupted. Runs interrupted
+        # by an earlier restart and left so are not this start's to resume.
+        self._cut_by_restart = [k for k, _ in stale]
         for key, entry in stale:
             # "interrupted", not "failed". A failed job is one the pipeline
             # rejected and re-running it unchanged would fail again, so failure
@@ -1548,6 +1551,32 @@ class Watcher:
             for batch in self._batches.values():
                 if not batch["finished"] and batch["pending"] & keys:
                     batch["cancelled"] = True
+
+    def resume_interrupted(self) -> list[dict]:
+        """Put people's runs that this start cut short back in line, as Resume
+        does (finished wells are kept): each for whoever started it, with its
+        priority, in the order they were sent. An old project's run is left
+        to the Master Sheet, which carries it on itself."""
+        cut = set(getattr(self, "_cut_by_restart", ()))
+        groups: dict[tuple, list[str]] = {}
+        entries = sorted(self.state.all().items(), key=lambda kv: kv[1].get("dispatched_at") or "")
+        for key, e in entries:
+            if key not in cut or e.get("status") != "interrupted" or e.get("backfill"):
+                continue
+            who = (e.get("started_by") or "", e.get("started_by_email") or "",
+                   bool(e.get("priority")))
+            folders = groups.setdefault(who, [])
+            folder = key.rsplit("::", 1)[0]
+            if folder not in folders:
+                folders.append(folder)
+        answers = []
+        for (name, email, priority), folders in groups.items():
+            res = self.queue_folders(folders, user={"name": name, "email": email} if name else None,
+                                     priority=priority, note="carried on after the bench restarted")
+            LOG.info("Carried on after the restart%s: %s", f" for {name}" if name else "",
+                     ", ".join(sorted({q["name"] for q in res["queued"]})) or "nothing")
+            answers.append(res)
+        return answers
 
     def resumable(self) -> list[str]:
         """Jobs a start would pick up again, so the UI can say so first."""
@@ -2097,7 +2126,8 @@ class Watcher:
         self.state.update(key, status="dispatched", dispatched_at=_now(),
                           log=str(log_path), slurm_job_id=None, slurm_token=None,
                           slurm_log=None, slurm_out=None, slurm_log_offset=None,
-                          slurm_state=None, worker=None, **common)
+                          slurm_state=None, worker=None, cluster_part=None,
+                          cluster_no_progress=None, cluster_wells_at_submit=None, **common)
         self.on_event("dispatched", {"run": run_dir.name, "job": job, "log": str(log_path)})
 
         # In line now, in the order dates are started, not when the thread
@@ -3450,7 +3480,7 @@ class Watcher:
             sub = self._submit_to_cluster(run_dir, key, cmd, log_path)
             if sub is None:
                 return
-            detached = self._follow_cluster(run_dir, job, key, label, log_path, **sub)
+            detached = self._see_cluster_job_through(run_dir, job, key, label, log_path, cmd, sub)
         except Exception as exc:  # noqa: BLE001
             self.state.update(key, status="failed", completed_at=_now(), error=str(exc))
             LOG.exception("%s [%s]: the cluster job raised", run_dir.name, label)
@@ -3487,6 +3517,9 @@ class Watcher:
         project = self.cfg.project_of(run_dir)
         token = slurm_backend.token_for(project, run_dir.name, uuid.uuid4().hex[:10])
         out = self._cluster_out(token)
+        # What a part sent again after the cluster's time limit is measured against.
+        self.state.update(key, cluster_wells_at_submit=self._finished_wells(run_dir))
+        part = int(self.state.get(key).get("cluster_part") or 1)
 
         # The pipeline's own arguments, with this machine's paths swapped out.
         src = str(run_dir)
@@ -3554,6 +3587,9 @@ class Watcher:
                           detail="waiting in the cluster queue")
         with open(log_path, "w") as fh:
             fh.write(f"cluster job {job_id} ({token}), sent {_now()}\n")
+            if part > 1:
+                fh.write(f"part {part}: carrying on after the cluster's time limit stopped "
+                         "the part before; its finished wells are kept\n")
             fh.write(f"cluster job log: {got.get('log')}\n")
             fh.write("-" * 72 + "\n")
         LOG.info("%s: sent to the cluster as job %s (%s CPUs, %g GB%s%s)", run_dir.name, job_id,
@@ -3575,13 +3611,73 @@ class Watcher:
                 dst.write(chunk)
         return offset + len(chunk)
 
+    # How a cluster job was left: this server is shutting down and the job
+    # runs on (a restart picks it up again); it ended and the run is
+    # concluded; or the cluster's time limit stopped it and it is to be sent
+    # again from where it stopped.
+    DETACHED, ENDED, AGAIN = "detached", "ended", "again"
+    # A date sent again after the time limit must finish wells: after this
+    # many parts in a row that finished none, it is not sent again.
+    CLUSTER_PARTS_WITHOUT_PROGRESS = 3
+
+    def _see_cluster_job_through(self, run_dir: Path, job: str, key: str, label: str,
+                                 log_path: Path, cmd: Optional[list[str]], sub: dict) -> bool:
+        """Follow a cluster job, and every part sent after it, to the end.
+        A date is too big for one job when the cluster's time limit stops it;
+        each part keeps the wells finished before it. `cmd` sends the next
+        part (None: never sent again). True when left running at shutdown."""
+        # A redo starts every well again: a part after it would too, and
+        # never get further. It ends at the limit as before.
+        if cmd is not None and any(a.split("=", 1)[0] == "--force-restart" for a in cmd):
+            cmd = None
+        while True:
+            outcome = self._follow_cluster(run_dir, job, key, label, log_path, **sub,
+                                           may_continue=cmd is not None)
+            if outcome != self.AGAIN:
+                return outcome == self.DETACHED
+            log_path = self._log_path_for(run_dir, job)
+            self.state.update(key, log=str(log_path))
+            sub = self._submit_to_cluster(run_dir, key, cmd, log_path)
+            if sub is None:
+                return False
+
+    def _finished_wells(self, run_dir: Path) -> int:
+        """Wells of this date with finished results here (their checkpoints)."""
+        try:
+            rows = checkpoints.read_checkpoints(self._output_roots_for(run_dir))
+        except OSError:
+            return 0
+        return sum(1 for r in rows if r.get("status") == "complete")
+
+    def _carry_on_past_time_limit(self, run_dir: Path, key: str, label: str) -> Optional[str]:
+        """The cluster stopped this date at its time limit, and the wells it
+        finished are here. None: send it again from there. Otherwise why not."""
+        e = self.state.get(key)
+        before = int(e.get("cluster_wells_at_submit") or 0)
+        now = self._finished_wells(run_dir)
+        idle = 0 if now > before else int(e.get("cluster_no_progress") or 0) + 1
+        part = int(e.get("cluster_part") or 1)
+        limit = f"{self.cfg.slurm_hours:g} h"
+        if idle >= self.CLUSTER_PARTS_WITHOUT_PROGRESS:
+            return (f"it reached the cluster's time limit ({limit}) {idle} times in a row without "
+                    "finishing a well, so it was not sent again. Finished wells are kept.")
+        self.state.update(key, cluster_part=part + 1, cluster_no_progress=idle,
+                          detail=f"reached the cluster's time limit ({limit}) with {now} well(s) "
+                                 f"finished; sent again to carry on (part {part + 1})")
+        LOG.warning("%s [%s] reached the cluster's time limit (%s) with %d well(s) finished, "
+                    "%d of them in this part; sending it again to carry on (part %d)",
+                    run_dir.name, label, limit, now, now - before, part + 1)
+        return None
+
     def _follow_cluster(self, run_dir: Path, job: str, key: str, label: str, log_path: Path,
                         job_id: str, token: str, job_log: str, offset: int = 0,
-                        started: Optional[float] = None) -> bool:
+                        started: Optional[float] = None, may_continue: bool = False) -> str:
         """Follow a cluster job to its end, then bring its results here.
 
-        Returns True when this server is shutting down and the job was left
-        running (a restart picks it up again); the run is then not ended."""
+        Returns DETACHED when this server is shutting down and the job was
+        left running (a restart picks it up again; the run is not ended),
+        AGAIN when the cluster's time limit stopped it and `may_continue`
+        lets it be sent again, and ENDED once the run is concluded."""
         client = self._slurm()
         poll = max(1, self.cfg.slurm_poll_seconds)
         stall_s = max(0, self.cfg.stall_minutes) * 60
@@ -3597,7 +3693,7 @@ class Watcher:
             if self._halt.is_set() and self._cancel.get(key) != "stopped":
                 LOG.info("%s: left running on the cluster (job %s); picked up again on restart",
                          run_dir.name, job_id)
-                return True
+                return self.DETACHED
             if reason is None and key in self._cancel:
                 reason = ("taken off the queue by hand. Finished wells are kept, so resuming "
                           "repeats only the well in flight." if self._cancel[key] == "held" else
@@ -3677,6 +3773,12 @@ class Watcher:
         copied = self._pull_cluster_results(run_dir, out)
         if copied is not None:
             self._remove_cluster_out(out)
+        if (may_continue and state == "TIMEOUT" and not reason and not lost
+                and copied is not None and rc not in slurm_backend.EXIT_SAY
+                and key not in self._cancel and not self._halt.is_set()):
+            reason = self._carry_on_past_time_limit(run_dir, key, label)
+            if reason is None:
+                return self.AGAIN
 
         stall = reason
         if lost and rc is None:
@@ -3695,7 +3797,7 @@ class Watcher:
         if rc is None:
             rc = 0 if state == "COMPLETED" else -1
         self._conclude(run_dir, job, key, label, rc, stall, log_path, started)
-        return False
+        return self.ENDED
 
     def _sweep_left_scratch(self, run_dir: Path, node: Optional[str], token: str,
                             log_path: Path, rc: Optional[int]) -> None:
@@ -3804,10 +3906,13 @@ class Watcher:
                             started = datetime.fromisoformat(e["started_at"]).timestamp()
                         except ValueError:
                             started = None
-                    detached = self._follow_cluster(
-                        run_dir, job, key, label, Path(e.get("log") or self._log_path_for(run_dir, job)),
-                        e["slurm_job_id"], e["slurm_token"], e.get("slurm_log") or "",
-                        int(e.get("slurm_log_offset") or 0), started)
+                    cmd = shlex.split(e["command"]) if e.get("command") else None
+                    detached = self._see_cluster_job_through(
+                        run_dir, job, key, label,
+                        Path(e.get("log") or self._log_path_for(run_dir, job)), cmd,
+                        {"job_id": e["slurm_job_id"], "token": e["slurm_token"],
+                         "job_log": e.get("slurm_log") or "",
+                         "offset": int(e.get("slurm_log_offset") or 0), "started": started})
                 except Exception as exc:  # noqa: BLE001
                     self.state.update(key, status="failed", completed_at=_now(), error=str(exc))
                     LOG.exception("%s: following cluster job %s raised", run_dir.name,
@@ -3929,7 +4034,7 @@ class Watcher:
     def queue_folders(self, paths: list[str], rerun: bool = False,
                       on_complete: Optional[Callable[[dict], None]] = None,
                       user: Optional[dict] = None, priority: bool = False,
-                      redo: bool = False) -> dict:
+                      redo: bool = False, note: str = "") -> dict:
         """Queue folders for analysis, and track them as one batch.
 
         Folders already analysed are skipped unless `rerun` is asked for: a
@@ -3944,12 +4049,12 @@ class Watcher:
         """
         self.place_report_instructions()
         with self._queue_lock:
-            return self._queue_folders(paths, rerun, on_complete, user, priority, redo)
+            return self._queue_folders(paths, rerun, on_complete, user, priority, redo, note)
 
     def _queue_folders(self, paths: list[str], rerun: bool,
                        on_complete: Optional[Callable[[dict], None]],
                        user: Optional[dict], priority: bool = False,
-                       redo: bool = False) -> dict:
+                       redo: bool = False, note: str = "") -> dict:
         batch_id = f"batch-{int(time.time())}-{len(self._batches) + 1}"
         queued: list[dict] = []
         skipped: list[dict] = []
@@ -4009,7 +4114,7 @@ class Watcher:
             for q in queued:
                 self.dispatch(Path(q["path"]), q["job"], user=user, priority=priority,
                               redo=redo and q["job"] == JOB_NETWORK,
-                              detail="queued by hand" + (" as priority" if priority else "")
+                              detail=(note or "queued by hand") + (" as priority" if priority else "")
                               + (", every well from the beginning"
                                  if redo and q["job"] == JOB_NETWORK else ""))
 

@@ -82,10 +82,11 @@ class Base(unittest.TestCase):
         self.fake_dir = self.root / "fake-slurm"
         self.env = {"FAKE_SLURM_DIR": str(self.fake_dir), "FAKE_SLURM_NODES": "node-a",
                     "FAKE_SLURM_PENDING": "0", "FAKE_SLURM_KILLWAIT": "10"}
-        old = {k: os.environ.get(k) for k in [*self.env, "FAKE_SLURM_FORGET", "FAKE_SLURM_REFUSE"]}
+        old = {k: os.environ.get(k) for k in [*self.env, "FAKE_SLURM_FORGET", "FAKE_SLURM_REFUSE",
+                                              "FAKE_SLURM_TIMELIMIT"]}
         os.environ.update(self.env)
-        os.environ.pop("FAKE_SLURM_FORGET", None)
-        os.environ.pop("FAKE_SLURM_REFUSE", None)
+        for k in ("FAKE_SLURM_FORGET", "FAKE_SLURM_REFUSE", "FAKE_SLURM_TIMELIMIT"):
+            os.environ.pop(k, None)
 
         def restore():
             for k, v in old.items():
@@ -448,6 +449,111 @@ d.mkdir(parents=True, exist_ok=True)
 (d / "network_results.json").write_text("from the cluster")
 print("ROUTINE ran", well, flush=True)
 """
+
+
+# One recording of <repo>/wells/<date> wells, <repo>/seconds/<date> seconds
+# each. Each finished well gets its checkpoint and network_results.json, as
+# a detection-only well does; wells finished before are kept.
+WELLS_PARTS_DRIVER = """
+import argparse, json, pathlib, time
+ap = argparse.ArgumentParser(); ap.add_argument("input"); ap.add_argument("--output-dir")
+a, _ = ap.parse_known_args()
+inp = pathlib.Path(a.input)
+here = pathlib.Path(__file__).parent
+secs = float((here / "seconds" / inp.name).read_text())
+run = pathlib.Path(a.output_dir) / inp.parent.name / inp.name / "M07037" / "Network" / "000001"
+for i in range(int((here / "wells" / inp.name).read_text())):
+    w = run / f"well{i:03d}"
+    if (w / "network_results.json").exists():
+        print(f"well{i:03d} kept", flush=True)
+        continue
+    print(f"Processing well{i:03d}", flush=True)
+    time.sleep(secs)
+    (w / "checkpoints").mkdir(parents=True, exist_ok=True)
+    (w / "checkpoints" / f"B6J_000001_well{i:03d}_checkpoint.json").write_text(json.dumps(
+        {"stage": 2, "processing_mode": "spike_detection_only", "well": f"well{i:03d}",
+         "run_id": "000001", "data_dir": str(inp)}))
+    (w / "network_results.json").write_text("{}")
+    print(f"Processing Complete for well{i:03d}", flush=True)
+print("Successfully processed", flush=True)
+"""
+
+
+class TimeLimitTest(Base):
+    """A date too big for one cluster job: the cluster stops it at its time
+    limit, and it is sent again from where it stopped."""
+
+    def big_date(self, wells, seconds, limit):
+        p = self.project("B6J", ["260901"])
+        (self.repo / "run_pipeline_driver.py").write_text(WELLS_PARTS_DRIVER)
+        (self.repo / "wells").mkdir()
+        (self.repo / "wells" / "260901").write_text(str(wells))
+        (self.repo / "seconds" / "260901").write_text(str(seconds))
+        os.environ["FAKE_SLURM_TIMELIMIT"] = str(limit)
+        return next(p.iterdir())
+
+    def finished(self):
+        run = self.out / "B6J" / "260901" / "M07037" / "Network" / "000001"
+        return sorted(w.name for w in run.glob("well*") if (w / "network_results.json").exists())
+
+    def follow(self, w, d, until, timeout=120):
+        seen = []
+
+        def check():
+            st = self.st(w, d).get("status")
+            if not seen or seen[-1] != st:
+                seen.append(st)
+            return st in until
+        self.assertTrue(self.wait_for(check, timeout), (seen, self.st(w, d)))
+        return seen
+
+    def test_a_date_too_big_for_one_job_carries_on_until_done(self):
+        d = self.big_date(wells=5, seconds=0.8, limit=2.5)
+        w = self.make()
+        w.dispatch(d, JOB_NETWORK)
+        seen = self.follow(w, d, ("done", "failed"))
+        e = self.st(w, d)
+        self.assertEqual(e["status"], "done", (seen, e.get("error")))
+        self.assertNotIn("failed", seen, "never shown failed on the way")
+        self.assertEqual(self.finished(), [f"well{i:03d}" for i in range(5)])
+        self.assertGreaterEqual(self.submitted(), 2)
+        self.assertEqual(e["cluster_part"], self.submitted())
+        self.assertIn(f"part {self.submitted()}: carrying on", Path(e["log"]).read_text())
+        self.assertEqual(list(self.shared.iterdir()), [], "every part's shared folder deleted")
+        self.assertEqual(list(self.scratch.iterdir()), [], "and its scratch copy")
+
+    def test_a_well_longer_than_the_limit_is_given_up_after_three_parts(self):
+        d = self.big_date(wells=2, seconds=60, limit=1.5)
+        w = self.make()
+        w.dispatch(d, JOB_NETWORK)
+        self.follow(w, d, ("done", "failed"))
+        e = self.st(w, d)
+        self.assertEqual(e["status"], "failed")
+        self.assertIn("3 times in a row without finishing a well", e["error"])
+        self.assertEqual(self.submitted(), 3)
+        self.assertEqual(self.finished(), [])
+
+    def test_a_redo_is_not_sent_again(self):
+        d = self.big_date(wells=5, seconds=0.8, limit=2.5)
+        w = self.make()
+        w.dispatch(d, JOB_NETWORK, redo=True)
+        self.follow(w, d, ("done", "failed"))
+        e = self.st(w, d)
+        self.assertEqual(e["status"], "failed")
+        self.assertIn("time limit. Finished wells are kept", e["error"])
+        self.assertEqual(self.submitted(), 1)
+
+    def test_after_a_restart_it_still_carries_on(self):
+        d = self.big_date(wells=4, seconds=0.8, limit=2.5)
+        w = self.make()
+        w.dispatch(d, JOB_NETWORK)
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "running", 30))
+        w._halt.set()                              # the server stops; the job runs on
+        w2 = self.make(reconcile=True)
+        self.follow(w2, d, ("done", "failed"))
+        self.assertEqual(self.st(w2, d)["status"], "done", self.st(w2, d).get("error"))
+        self.assertEqual(self.finished(), [f"well{i:03d}" for i in range(4)])
+        self.assertGreaterEqual(self.submitted(), 2)
 
 
 class WellCheckTest(Base):

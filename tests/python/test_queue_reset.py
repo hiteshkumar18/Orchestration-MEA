@@ -110,6 +110,35 @@ class QueueResetTest(unittest.TestCase):
         self.assertEqual(len(res["queued"]), 1)
         self.assertTrue(self.wait_for(lambda: self.status(a) == "done"))
 
+    def test_a_restart_carries_on_peoples_runs_by_itself(self):
+        a, b, c, d, old = (self.date(n, seconds=0.5)
+                           for n in ("260101", "260102", "260103", "260104", "260105"))
+        live = {"status": "running", "job": JOB_ACTIVITY}
+        self.w.state.update(self.key(a), run=a.name, started_by="Ana", started_by_email="ana@lab",
+                            priority=True, dispatched_at="2026-12-08T10:00:00+00:00", **live)
+        self.w.state.update(self.key(b), run=b.name, dispatched_at="2026-12-08T09:00:00+00:00", **live)
+        self.w.state.update(self.key(c), run=c.name, backfill=True, **live)    # the Master Sheet's
+        self.w.state.update(self.key(d), run=d.name, status="held", job=JOB_ACTIVITY)
+        # Cut short by an earlier restart and left so: not this start's.
+        self.w.state.update(self.key(old), run=old.name, status="interrupted", job=JOB_ACTIVITY)
+        self.w = Watcher(self.w.cfg)                       # the bench starts again
+        self.w.build_command = lambda run_dir, job: [
+            sys.executable, "-c", SLEEP, str(self.seconds.get(run_dir.name, 60))]
+        self.w.jobs_for = lambda run_dir, max_age=0: [JOB_ACTIVITY]
+        self.assertEqual([self.status(x) for x in (a, b, c)], ["interrupted"] * 3)
+        with self.assertLogs("mea.watcher", level="INFO") as logs:
+            res = self.w.resume_interrupted()
+        self.assertEqual(sorted(q["name"] for r in res for q in r["queued"]), ["260101", "260102"])
+        self.assertIn("Carried on after the restart for Ana: 260101", "\n".join(logs.output))
+        self.assertTrue(self.wait_for(lambda: self.status(a) == "done" and self.status(b) == "done"))
+        e = self.w.state.get(self.key(a))
+        self.assertEqual((e["started_by"], e["started_by_email"], e["priority"]),
+                         ("Ana", "ana@lab", True), "for whoever started it, with its priority")
+        self.assertEqual(self.status(c), "interrupted", "left to the Master Sheet")
+        self.assertEqual(self.status(d), "held", "a hold stays a hold")
+        self.assertEqual(self.status(old), "interrupted", "an older one is left as it was")
+        self.assertEqual(self.w.resume_interrupted(), [], "nothing twice")
+
     # ----------------------------------------------------------- reset queue
     def test_reset_queue_holds_everything_unfinished(self):
         run, wait, intr, done = (self.date(n) for n in ("260101", "260102", "260103", "260104"))

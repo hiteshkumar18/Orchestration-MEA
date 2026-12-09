@@ -13,6 +13,8 @@ variables:
   FAKE_SLURM_KILLWAIT  seconds between TERM and KILL on cancel (Slurm: 30)
   FAKE_SLURM_ONE_EACH  "1": one job per computer at a time; the others wait
                        PENDING, first sent first
+  FAKE_SLURM_TIMELIMIT seconds a job may run; then it is stopped as Slurm stops
+                       one at its time limit (TERM, KILL after KILLWAIT), TIMEOUT
 """
 import json
 import os
@@ -119,9 +121,22 @@ def run(j):
         p = subprocess.Popen(["bash", str(Path(st["work"]) / "job.sbatch")], cwd=st["work"],
                              env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         write(j, state="RUNNING", reason="None", node=node, pid=p.pid)
-        rc = p.wait()
+        limit = float(os.environ.get("FAKE_SLURM_TIMELIMIT", "0"))
+        timed_out = False
+        try:
+            rc = p.wait(timeout=limit or None)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            os.kill(p.pid, signal.SIGTERM)          # the batch shell, as Slurm does first
+            try:
+                rc = p.wait(timeout=float(os.environ.get("FAKE_SLURM_KILLWAIT", "30")))
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                rc = p.wait()
     st = json.loads(state_file(j).read_text())
-    if st.get("cancel"):
+    if timed_out:
+        write(j, state="TIMEOUT", exit_code="0:15")
+    elif st.get("cancel"):
         write(j, state="CANCELLED", exit_code=f"{max(rc, 0)}:15")
     else:
         write(j, state="COMPLETED" if rc == 0 else "FAILED", exit_code=f"{rc if rc >= 0 else 0}:0")
