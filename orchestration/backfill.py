@@ -609,6 +609,9 @@ class Feeder:
             self.wake()
 
     # -- runs -> database --
+    # States the Master Sheet decides itself, not by following a run.
+    SETTLED = ("waiting", "done", "nothing", "left_out")
+
     def sync_runs(self, w: Watcher) -> None:
         """Bring the database up to date with the old dates the bench has run."""
         entries = w.state.all()
@@ -629,12 +632,15 @@ class Feeder:
             row = self.db.get(folder)
             if row is None:
                 continue
-            # Runs that all ended before the date was last decided here (put
-            # back in line after a failure, or found done in the results
-            # folder) are history: going by them would undo that, and count
-            # their failure again. Every way a run ends stamps completed_at.
+            # A date settled here after its runs had all ended (put back in
+            # line after a failure, found done in the results folder) keeps
+            # that: going by those runs would undo it, and count their
+            # failure again. Every way a run ends stamps completed_at. A date
+            # marked running always follows its runs, even one that ended
+            # before it was marked.
             ended = [_when(e.get("completed_at")) for e in jobs.values()]
-            if (not any(e.get("status") in IN_FLIGHT for e in jobs.values()) and all(ended)
+            if (row["state"] in self.SETTLED and all(ended)
+                    and not any(e.get("status") in IN_FLIGHT for e in jobs.values())
                     and max(ended) <= _when(row["updated"])):
                 continue
             state, detail, cols = self._date_state(jobs)
