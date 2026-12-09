@@ -209,6 +209,29 @@ journalctl --user -u orchestration-mea -f
 To keep it running when you are not logged in: `sudo loginctl enable-linger $USER`
 (this one does need root, once).
 
+**The lab's live bench** (benshalom-labtower1, port 8000) runs as
+[`deploy/mea-bench.service`](../deploy/mea-bench.service), a user service of the
+bench account:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/mea-bench.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now mea-bench
+```
+
+- It starts at boot, once the results folder and the cluster's shared folder are
+  mounted (it waits for them rather than start against empty folders), and starts
+  again 30 s after it stops on its own.
+- It runs with the `lab-jobs` group, which the results folder needs.
+- **To restart it** (after `git pull` in the live checkout, for example):
+  `systemctl --user restart mea-bench`. Analyses on the cluster run on and are
+  followed again. Analyses on this computer are cut short and carried on by
+  themselves when the bench is back; finished wells are kept. A Master Sheet
+  date carries on through the Master Sheet.
+- `systemctl --user stop mea-bench` stops it until it is started again.
+- Logs: `journalctl --user -u mea-bench -f`.
+
 ---
 
 ## 6. Verify

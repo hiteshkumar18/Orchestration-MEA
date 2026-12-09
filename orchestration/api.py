@@ -1923,6 +1923,13 @@ def index():
                         headers={"Cache-Control": "no-cache"})
 
 
+def _resume_after_restart() -> None:
+    try:
+        get_watcher().resume_interrupted()
+    except Exception:  # noqa: BLE001 — the server runs on; Resume is still there
+        LOG.exception("Could not carry on the runs the restart cut short")
+
+
 def main() -> None:
     global WORK_DIR, CONFIG_PATH
     p = argparse.ArgumentParser(description="MEA pipeline control UI server")
@@ -1981,6 +1988,9 @@ def main() -> None:
     # Old projects: the loop starts now and does nothing until they are
     # turned on in Settings.
     get_feeder().start()
+    # People's runs a restart cut short carry on by themselves, as Resume
+    # would (cluster jobs are followed again by the watcher itself).
+    threading.Thread(target=_resume_after_restart, name="mea-resume", daemon=True).start()
 
     import uvicorn
     uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
