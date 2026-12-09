@@ -394,10 +394,14 @@ class MasterDB:
         return {r["state"]: r["n"] for r in rows}
 
     def list(self, state: str = "", q: str = "", limit: int = 200, offset: int = 0,
-             newest: bool = False) -> dict:
+             newest: bool = False, sheet: str = "") -> dict:
         """Dates by state and text, oldest recording first; `newest`: the
-        most recently finished first."""
+        most recently finished first; `sheet`: one project, as the sheet
+        names it."""
         where, args = ["in_sheet=1"], []
+        if sheet:
+            where.append("sheet_name = ?")
+            args.append(sheet)
         if state:
             states = [s for s in state.split(",") if s in STATES]
             if states:
@@ -814,7 +818,7 @@ class Feeder:
                                  "date": Path(key.rsplit("::", 1)[0]).name,
                                  "job": e.get("job"), "status": e.get("status"),
                                  "detail": e.get("detail"), "started_at": e.get("started_at"),
-                                 "run_id": e.get("run_id")})
+                                 "worker": e.get("worker"), "run_id": e.get("run_id")})
         rows = self.db.sheet_rows()
         return {
             "enabled": bool(cfg.backfill_enabled), "status": self.status,

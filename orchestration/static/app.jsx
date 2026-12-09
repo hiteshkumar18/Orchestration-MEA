@@ -67,6 +67,9 @@ const ago=iso=>{if(!iso)return"";const t=new Date(iso);if(isNaN(t))return"";
   return s<60?"just now":s<3600?`${s/60|0} min ago`:s<86400?`${s/3600|0} h ago`:`${s/86400|0} days ago`;};
 const dur=s=>{if(s==null)return"";if(s<60)return`${Math.round(s)} s`;const m=s/60|0;
   return m<60?`${m} min`:`${m/60|0} h ${m%60} min`;};
+// The page's own version (index.html stamps it on this script), to tell when
+// the server has a newer one: an open tab keeps running the page it loaded.
+const PAGE_VERSION=(()=>{try{return new URL(document.currentScript.src).searchParams.get("v");}catch(e){return null;}})();
 
 // One status word per job, in the operator's language.
 const JOB={
@@ -437,7 +440,56 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
 // place in this server's line.
 const placeInLine=f=>Math.min(...f.jobs.map(j=>j.status==="queued"?0:(j.line_position||999)));
 
-function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onResume,onPriority,feed,goAdd}){
+const same=(a,b)=>(a||"").toLowerCase()===(b||"").toLowerCase();
+
+// One card per computer, saying what it analyses now, so a glance shows
+// whether every computer is busy: the lab cluster's computers, or this one
+// when the bench runs analyses itself. Activity scans run where the bench runs.
+function Computers({folders,cfg,host,limits,wells,waiting,onLog}){
+  const slurm=cfg.executor==="slurm";
+  const running=folders.flatMap(f=>f.jobs.filter(j=>j.status==="running").map(j=>({f,j})));
+  const net=running.filter(x=>x.j.job==="network"), scans=running.filter(x=>x.j.job==="activity");
+  let cards;
+  if(slurm){
+    const names=(cfg.slurm_nodes||[]).map(n=>n.node).filter(Boolean);
+    net.forEach(({j})=>{if(j.worker&&!names.some(n=>same(n,j.worker)))names.push(j.worker);});
+    cards=names.map(n=>({name:n,here:same(n,host),net:net.filter(x=>same(x.j.worker,n)),slots:1,node:true}));
+    // Running, but the cluster has not said where yet.
+    const unplaced=net.filter(x=>!x.j.worker);
+    if(unplaced.length)cards.push({name:"Lab cluster",note:"computer not known yet",net:unplaced,slots:unplaced.length});
+  }else cards=[{name:host||"This computer",here:true,net,slots:Math.max(1,limits?.network||1)}];
+  if(scans.length&&!cards.some(c=>c.here))cards.push({name:host||"This computer",here:true,net:[],slots:0});
+  const nodes=cards.filter(c=>c.node), busy=nodes.filter(c=>c.net.length).length, total=nodes.length;
+  const label=f=>{const dt=prettyDate(f.date);return`${dt.big}${dt.year?" "+dt.year:""}`;};
+  return (<div className="sec">
+    <div className="sec-h"><div className="sec-t">On each computer</div>
+      <div className="sec-d">{slurm?`${busy} of ${total} computer${total===1?"":"s"} busy`
+                                   :`${net.length} of ${cards[0].slots} Network slot${cards[0].slots===1?"":"s"} in use`}</div></div>
+    <div className="machs">
+      {cards.map(c=>{const free=Math.max(0,c.slots-c.net.length);return(
+        <div className={"mach"+(c.net.length?" busy":"")} key={c.name}>
+          <div className="mach-h"><span className={"dot "+(c.net.length||!c.slots?"run":"wait")}/>
+            <span className="mach-n">{c.name}</span>
+            {c.here&&<span className="hint-s">this computer</span>}{c.note&&<span className="hint-s">{c.note}</span>}</div>
+          {c.net.map(({f,j})=>{const s=wells[f.folder]?.summary;return(
+            <div className="mach-j" key={j.path}>
+              <div className="mach-d">{label(f)}</div>
+              <div className="mach-p">{prettyProject(f.project)}</div>
+              <div className="hint-s">{j.backfill?"Master Sheet":j.started_by?`started by ${j.started_by}`:""}
+                {j.started_at?` · running ${dur((Date.now()-Date.parse(j.started_at))/1e3)}`:""}</div>
+              {s?.wells>0&&<div className="hint-s">{s.complete} of {s.wells} wells finished so far</div>}
+              {j.log&&<button className="btn ghost sm" onClick={()=>onLog(f)}><Lines s={13}/> Log</button>}
+            </div>);})}
+          {free>0&&<div className="mach-free">{c.slots>1?`${free} slot${free===1?"":"s"} free`:"Free"}
+            <span className="hint-s">{waiting?" · the next date starts in a moment":" · nothing is waiting"}</span></div>}
+          {c.here&&scans.length>0&&<div className="hint-s mach-s">Activity scan{scans.length===1?"":"s"} here: {
+            scans.map(({f})=>`${label(f)} ${prettyProject(f.project)}`).join(" · ")}</div>}
+        </div>);})}
+    </div>
+  </div>);
+}
+
+function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onResume,onPriority,feed,goAdd,cfg,host,limits}){
   // What runs now and what is next are shown on top, so no one has to look
   // for them; a date goes back to its project's place once it has finished.
   const now=folders.filter(f=>folderState(f.jobs)==="running");
@@ -457,6 +509,8 @@ function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onRe
                      onWells={onWells} onLog={onLog} onAgain={onAgain}
                      onHold={onHold} onResume={onResume} onPriority={onPriority}/>;
   return (<>
+    {cfg&&<Computers folders={folders} cfg={cfg} host={host} limits={limits} wells={wells}
+                     waiting={next.length>0} onLog={onLog}/>}
     <div className="sec now-sec">
       <div className="sec-h"><div className="sec-t">Running now</div>
         <div className="sec-d">{now.length?`${now.length} date${now.length===1?"":"s"} being analysed, by whoever started ${now.length===1?"it":"them"}`
@@ -1227,9 +1281,23 @@ const oldSay=st=>OLD_SAY[st]||[st||"—","wait"];
 // The part of a NAS path a person recognises: the drive and below.
 const shortPath=p=>(p||"").replace(/^.*\/rbs_maxtwo_desktop\//,"");
 
-// Every project on the sheet, with buttons to do it first or leave it out.
-function SheetProjects({user,toast,onChange}){
+// A report that covers several dates of a project: "230906-231002_8dates".
+const severalDates=label=>{const m=/^(\d{6})-(\d{6})_(\d+)dates$/.exec(label||"");if(!m)return null;
+  const a=prettyDate(m[1]),b=prettyDate(m[2]);return`${m[3]} dates, ${a.big} ${a.year} to ${b.big} ${b.year}`;};
+const datesIn=r=>+(/_(\d+)dates$/.exec(r.label)||[0,0])[1];
+
+// Every project on the sheet, with buttons to do it first or leave it out,
+// and its finished dates with their reports.
+function SheetProjects({user,toast,onChange,reports}){
   const [d,setD]=useState(null),[q,setQ]=useState(""),[busy,setBusy]=useState(false),[all,setAll]=useState(false);
+  // Each open project's finished dates, kept up to date while it is open.
+  const [open,setOpen]=useState({}),[doneOf,setDoneOf]=useState({});
+  const fetchDone=useCallback(name=>api(`/api/backfill/dates?state=done&sheet=${encodeURIComponent(name)}&limit=1000`)
+    .then(r=>setDoneOf(x=>({...x,[name]:r.dates})))
+    .catch(e=>setDoneOf(x=>Array.isArray(x[name])?x:{...x,[name]:{error:e.message}})),[]);
+  const showReports=name=>{const o=!open[name];setOpen(x=>({...x,[name]:o}));if(o)fetchDone(name);};
+  useEffect(()=>{const names=Object.keys(open).filter(k=>open[k]);if(!names.length)return;
+    const t=setInterval(()=>{if(!document.hidden)names.forEach(fetchDone);},30000);return()=>clearInterval(t);},[open,fetchDone]);
   const load=useCallback(()=>api("/api/backfill/projects").then(setD).catch(()=>setD({projects:[]})),[]);
   useEffect(()=>{load();const t=setInterval(()=>{if(!document.hidden)load();},30000);return()=>clearInterval(t);},[load]);
   const set=async(name,order)=>{setBusy(true);
@@ -1250,16 +1318,36 @@ function SheetProjects({user,toast,onChange}){
     </div>
     <div className="tw"><table className="tbl"><thead><tr><th>Project on the sheet</th><th>Folder</th>
       <th className="n">Done</th><th>Order</th><th/></tr></thead><tbody>
-      {shown.map(p=>{const c=p.counts||{},done=(c.done||0)+(c.nothing||0);return(
-        <tr key={p.name}><td><b>{p.name}</b></td>
+      {shown.map(p=>{const c=p.counts||{},done=(c.done||0)+(c.nothing||0),dates=doneOf[p.name];
+        const mine=new Set(Array.isArray(dates)?dates.map(t=>t.project):[]);
+        // The report of most of its dates, the newest if two cover as many.
+        const whole=mine.size?Object.values(reports||{}).filter(r=>mine.has(r.project)&&severalDates(r.label))
+                                .sort((a,b)=>datesIn(b)-datesIn(a)||(b.mtime||0)-(a.mtime||0))[0]:null;
+        return(<React.Fragment key={p.name}>
+        <tr><td><b>{p.name}</b></td>
           <td className="hint-s mono">{p.folders.map(shortPath).join(" · ")||"—"}</td>
           <td className="n">{p.dates?`${done} of ${p.dates}`:"no dates"}</td>
           <td>{p.order==="first"?<span className="stamp run">Done first</span>:p.order==="skip"?<span className="stamp wait">Left out</span>:<span className="hint-s">Oldest first</span>}</td>
           <td style={{whiteSpace:"nowrap",textAlign:"right"}}>
+            {(c.done||0)>0&&<button className="btn sm" aria-expanded={!!open[p.name]} onClick={()=>showReports(p.name)}>
+              <Doc s={13}/> Reports</button>}
             {p.order!=="normal"?<button className="btn ghost sm" disabled={!user||busy} onClick={()=>set(p.name,"normal")}>Back in order</button>:<>
               <button className="btn ghost sm" disabled={!user||busy||!p.dates} onClick={()=>set(p.name,"first")}>Do first</button>
               <button className="btn ghost sm" disabled={!user||busy} onClick={()=>set(p.name,"skip")}>Leave out</button></>}
-          </td></tr>);})}
+          </td></tr>
+        {open[p.name]&&<tr className="sub"><td colSpan={5}>
+          {!dates?<span className="hint-s">Looking for its finished dates…</span>
+           :dates.error?<span className="hint-s">Could not list its dates: {dates.error}</span>
+           :dates.length===0?<span className="hint-s">None of its dates is done yet.</span>
+           :<div className="reps">
+             {whole&&<span className="rep-i whole"><span><b>All in one</b> <span className="hint-s">{severalDates(whole.label)}</span></span>
+               <ReportLink report={whole}/></span>}
+             {dates.map(t=>{const dt=prettyDate(t.date);return(
+               <span className="rep-i" key={t.path}><span><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></span>
+                 <ReportLink report={(reports||{})[`${t.project}/${t.date}`]}/></span>);})}
+           </div>}
+        </td></tr>}
+        </React.Fragment>);})}
     </tbody></table></div>
     {!all&&!ql&&rows.length>shown.length&&<div style={{marginTop:10}}>
       <button className="btn sm" onClick={()=>setAll(true)}>Show all {rows.length}</button></div>}
@@ -1273,7 +1361,7 @@ function ReportLink({report}){
                :<span className="hint-s">no report yet</span>;
 }
 
-function OldProjects({user,toast,goSettings,reports}){
+function OldProjects({user,toast,goSettings,reports,host}){
   const [s,setS]=useState(null);
   const [list,setList]=useState(null);
   const [recent,setRecent]=useState(null);
@@ -1327,10 +1415,11 @@ function OldProjects({user,toast,goSettings,reports}){
       <div className="sec-h"><div className="sec-t">Running now</div>
         <div className="sec-d">{s.running.length?"Old dates being analysed or paused for someone's date":"No old date is being analysed"}</div></div>
       {s.running.length>0&&<div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th>
-        <th>Analysis</th><th>State</th><th>Note</th></tr></thead><tbody>
+        <th>Analysis</th><th>Computer</th><th>State</th><th>Note</th></tr></thead><tbody>
         {s.running.map(r=>{const dt=prettyDate(r.date),{say,k}=jobInfo(r.status);return(
           <tr key={r.key}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td>{prettyProject(r.project)}</td>
-            <td>{jobName(r.job)}</td><td><span className={"stamp "+k}>{say}</span></td>
+            <td>{jobName(r.job)}</td><td>{r.worker||(r.job==="activity"&&r.status==="running"?host||"this computer":"")}</td>
+            <td><span className={"stamp "+k}>{say}</span></td>
             <td className="hint-s">{r.detail||""}</td></tr>);})}
       </tbody></table></div>}
     </div>
@@ -1339,11 +1428,11 @@ function OldProjects({user,toast,goSettings,reports}){
       <div className="sec-h"><div className="sec-t">Recently done</div>
         <div className="sec-d">{n("done")?`The last ${Math.min(25,n("done"))} of ${n("done")} done, newest first. Every date is under Every date below.`
                                           :"No old date has finished yet"}</div></div>
-      {recent&&recent.dates.length>0&&<div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th>
-        <th>Finished</th><th/></tr></thead><tbody>
+      {recent&&recent.dates.length>0&&<div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Report</th>
+        <th>Project</th><th>Finished</th></tr></thead><tbody>
         {recent.dates.map(d=>{const dt=prettyDate(d.date);return(
-          <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td>{prettyProject(d.project)}</td>
-            <td className="hint-s">{d.finished?ago(d.finished):""}</td><td><ReportLink report={reportOf(d)}/></td></tr>);})}
+          <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td><ReportLink report={reportOf(d)}/></td>
+            <td>{prettyProject(d.project)}</td><td className="hint-s">{d.finished?ago(d.finished):""}</td></tr>);})}
       </tbody></table></div>}
     </div>
 
@@ -1373,7 +1462,8 @@ function OldProjects({user,toast,goSettings,reports}){
     <div className="sec">
       <div className="sec-h"><div className="sec-t">Projects on the sheet</div>
         <div className="sec-d">Do a project first, or leave it out. People's dates always go before old ones.</div></div>
-      <div className="card"><div className="card-b"><SheetProjects user={user} toast={toast} onChange={()=>{load();loadList();}}/></div></div>
+      <div className="card"><div className="card-b"><SheetProjects user={user} toast={toast} reports={reports}
+        onChange={()=>{load();loadList();}}/></div></div>
     </div>
 
     <div className="sec">
@@ -1387,12 +1477,12 @@ function OldProjects({user,toast,goSettings,reports}){
           <span className="hint-s">{list?`${list.total} date${list.total===1?"":"s"}`:"…"}</span>
         </div>
         {!list?<div className="skel" style={{height:120}}/>:list.dates.length===0?<div className="hint" style={{padding:"10px 2px"}}>No dates match.</div>:
-        <div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th><th>Folder</th><th>State</th><th>Note</th><th/></tr></thead><tbody>
+        <div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Report</th><th>Project</th><th>Folder</th><th>State</th><th>Note</th></tr></thead><tbody>
           {list.dates.map(d=>{const dt=prettyDate(d.date),[say,k]=oldSay(d.state);return(
-            <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td>{prettyProject(d.project)}</td>
+            <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td>
+              <td>{d.state==="done"&&<ReportLink report={reportOf(d)}/>}</td><td>{prettyProject(d.project)}</td>
               <td className="hint-s mono">{shortPath(d.path)}</td><td><span className={"stamp "+k}>{say}</span></td>
-              <td className="hint-s">{d.detail||""}{d.finished&&d.state!=="waiting"?` · ${ago(d.finished)}`:""}</td>
-              <td>{d.state==="done"&&<ReportLink report={reportOf(d)}/>}</td></tr>);})}
+              <td className="hint-s">{d.detail||""}{d.finished&&d.state!=="waiting"?` · ${ago(d.finished)}`:""}</td></tr>);})}
         </tbody></table></div>}
         {list&&list.total>list.dates.length&&<div style={{marginTop:10}}>
           <button className="btn sm" onClick={()=>setLimit(l=>l+200)}>Show more</button></div>}
@@ -1903,6 +1993,9 @@ function App({user,onSignOut}){
   return (
     <div className="wrap">
       <h1 className="sr">MEA Bench — analysis control</h1>
+      {PAGE_VERSION&&status?.app_version&&String(status.app_version)!==PAGE_VERSION&&
+        <div className="stale" role="status">This page was updated on the server. Reload to see the newest version.
+          <button className="btn ink sm" onClick={()=>location.reload()}><Again s={13}/> Reload</button></div>}
       <header className="top rise" style={{"--i":0}}>
         <div>
           <div className="brand">MEA Bench</div>
@@ -1946,11 +2039,13 @@ function App({user,onSignOut}){
         </div>}
         <Progress folders={folders} reports={reports} wells={wells} openW={openW}
                   onWells={onWells} onLog={onLog} onAgain={onAgain} onHold={onHold} onResume={onResume}
-                  onPriority={onPriority} feed={feed} goAdd={()=>setTab("add")}/>
+                  onPriority={onPriority} feed={feed} goAdd={()=>setTab("add")}
+                  cfg={cfg} host={status?.host} limits={status?.limits}/>
       </>}
       {!runId&&tab==="add"&&<AddRecordings projects={projects} toast={toast} ask={ask} onQueued={()=>{refresh(true);setTab("progress");}}/>}
       {!runId&&tab==="reports"&&<AiReport cfg={cfg} reports={reports} toast={toast}/>}
-      {!runId&&tab==="old"&&<OldProjects user={user} toast={toast} goSettings={()=>setTab("settings")} reports={reports}/>}
+      {!runId&&tab==="old"&&<OldProjects user={user} toast={toast} goSettings={()=>setTab("settings")} reports={reports}
+                                              host={status?.host}/>}
       {!runId&&tab==="settings"&&<Settings cfg={cfg} setCfg={setCfg} schema={schema} shared={active>0||inLine} onSave={save} busy={busy} toast={toast}
                                             ask={ask} user={user} projects={projects} watching={watching} onProjects={()=>refresh(true)}/>}
 

@@ -400,6 +400,28 @@ details.adv[open]>summary .chev{transform:rotate(90deg)}
 .rc-top{display:flex;justify-content:space-between;align-items:center;gap:10px}
 .rc-date{font-size:18px;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere;min-width:0}
 .rc-meta{font-size:14px}
+/* One card per computer, on top of Progress */
+.machs{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+.mach{display:flex;flex-direction:column;gap:8px;padding:14px 16px;border-radius:var(--r);background:var(--panel);
+  border:1px solid var(--rule);min-width:0}
+.mach.busy{border-color:var(--cool);box-shadow:0 0 0 1px var(--cool-soft)}
+.mach-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mach-n{font-weight:600;overflow-wrap:anywhere;min-width:0}
+.mach-j{display:flex;flex-direction:column;gap:3px;align-items:flex-start}
+.mach-j+.mach-j{border-top:1px solid var(--rule);padding-top:8px}
+.mach-d{font-size:18px;font-weight:600;letter-spacing:-.01em;line-height:1.2}
+.mach-p{font-size:13.5px;color:var(--ink-2);overflow-wrap:anywhere}
+.mach-free{font-size:14px;font-weight:500}
+.mach-s{border-top:1px solid var(--rule);padding-top:8px}
+/* A page older than the server's */
+.stale{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;
+  border-radius:var(--r);background:var(--warn-soft);color:var(--warn-ink);font-weight:500}
+/* A project's finished dates and their reports, under its row */
+.tbl tr.sub td{white-space:normal;background:var(--panel-2)}
+.reps{display:flex;flex-wrap:wrap;gap:8px}
+.rep-i{display:inline-flex;align-items:center;gap:8px;padding:4px 4px 4px 10px;border:1px solid var(--rule);
+  border-radius:var(--r);background:var(--panel)}
+.rep-i.whole{border-color:var(--cool)}
 .bar{height:5px;border-radius:5px;background:var(--cool-soft);overflow:hidden;margin-top:6px}
 .bar i{display:block;height:100%;background:var(--cool);border-radius:5px;transition:transform var(--dur-short)}
 .health{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--rule);border-radius:var(--r);overflow:hidden;margin-bottom:18px}

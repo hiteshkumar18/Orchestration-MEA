@@ -30,6 +30,7 @@ Your raw recordings are **only ever read**, never changed or moved.
 - [Part 4 — Analyse recordings](#part-4--analyse-recordings)
 - [Part 5 — Follow progress](#part-5--follow-progress)
 - [Part 5b — The Dashboard](#part-5b--the-dashboard)
+- [Part 5c — The Master Sheet tab](#part-5c--the-master-sheet-tab)
 - [Part 6 — Get a report from an AI](#part-6--get-a-report-from-an-ai)
 - [Part 7 — Everyday tasks](#part-7--everyday-tasks)
 - [Rules for sharing the computer](#rules-for-sharing-the-computer)
@@ -334,7 +335,18 @@ stopped, you can see who stopped it.
 Open **Progress**.
 
 The four numbers at the top count recording dates: **Waiting**, **Analysing**,
-**Done**, **Need attention**. Below, each project has one line per date.
+**Done**, **Need attention**. Below them, in this order:
+
+- **On each computer**: one card per computer, with the date it analyses now
+  (project, who started it or "Master Sheet", how long it has run, wells
+  finished so far), or **Free**. All of them fit on the screen, so you can see
+  at a glance that every computer is busy.
+- **Running now**: the same dates with their buttons (Wells, Log, Hold).
+- **Next in line**: the dates waiting, first in line at the top.
+- Then each project, with one line per date that is done or on hold.
+
+If a yellow bar says **This page was updated on the server**, press **Reload**:
+the page you have open is older than the bench's.
 
 | Label on a date | Meaning |
 |---|---|
@@ -412,6 +424,23 @@ updates by itself every few seconds; you never need to reload.
 Press **← Back** (or your browser's back button) to return. Runs from before
 the dashboard existed show "imported from before history was kept" and have
 no step or settings record — that is expected.
+
+---
+
+## Part 5c — The Master Sheet tab
+
+The bench works through the old dates on the lab's master sheet whenever no
+one's date is waiting; anyone's date always goes first. Every finished date
+has its report right next to it:
+
+- **Recently done** — the newest finished dates, each with a **Report** button.
+- **Projects on the sheet** — press **Reports** on a project to see each of its
+  finished dates with its **Report** button, and, when there is one, the report
+  of several of its dates together (**All in one**).
+- **Every date** — every date on the sheet; finished ones have a **Report**
+  button next to the date.
+
+A finished date says *no report yet* while its report is still being made.
 
 ---
 
