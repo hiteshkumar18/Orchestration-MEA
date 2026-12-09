@@ -126,6 +126,23 @@ class SheetTest(Lab):
         self.assertEqual([d["date"] for d in db.next_up()],
                          ["240301", "240601", "250115", "250115", "250121"])
 
+    def test_a_projects_dates_by_its_name_on_the_sheet(self):
+        # Each project's row on the Master Sheet tab lists its finished dates, each
+        # with its report: by the sheet's exact name, not every name containing it.
+        a = self.project("CDKL5_T2", ["250115", "250121"])
+        b = self.project("CDKL5_T2_B", ["250201"])
+        self.row("CDKL5_T2", a)
+        self.row("CDKL5_T2_B", b)
+        db = MasterDB(self.root / "work" / "master.sqlite")
+        Feeder(lambda: None, db).read_sheet_now(self.sheet())
+        self.assertEqual(len(db.list(q="CDKL5_T2")["dates"]), 3)
+        mine = db.list(sheet="CDKL5_T2")
+        self.assertEqual((mine["total"], [d["date"] for d in mine["dates"]]), (2, ["250115", "250121"]))
+        db.set_state(str(a / "CDKL5_T2" / "250121"), "done", "analysed from the master sheet")
+        done = db.list(state="done", sheet="CDKL5_T2")["dates"]
+        self.assertEqual([d["date"] for d in done], ["250121"])
+        self.assertEqual(db.list(sheet="CDKL5")["total"], 0)
+
     def test_recording_numbers_are_not_dates(self):
         self.assertTrue(backfill.is_date("240101"))
         for name in ("000014", "241301", "240100", "991231", "24010"):
@@ -286,6 +303,20 @@ class FeedTest(Bench):
         self.assertNotIn(self.w.state_key(d.resolve(), JOB_NETWORK),
                          [r["path"] for r in w.snapshot()["runs"]],
                          "finished old dates are not listed on Progress")
+
+    def test_a_running_date_says_which_computer_it_is_on(self):
+        old = self.project("Old", ["240101"])
+        self.row("Old", old)
+        w = self.make(seconds={"240101": 5})
+        self.read()
+        self.feeder.tick()
+        d = old / "Old" / "240101"
+        key = w.state_key(d.resolve(), JOB_NETWORK)
+        self.assertTrue(self.wait_for(lambda: self.state(d).get("status") == "running"))
+        w.state.update(key, worker="benshalom-labtower2")      # as the cluster says
+        running = {r["job"]: r for r in self.feeder.summary(w)["running"]}
+        self.assertEqual(running[JOB_NETWORK]["worker"], "benshalom-labtower2")
+        self.assertIsNone(running[JOB_ACTIVITY]["worker"], "an Activity scan runs where the bench runs")
 
     def test_settings_are_forced(self):
         p = self.project("P", ["250101"])

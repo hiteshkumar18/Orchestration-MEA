@@ -275,6 +275,13 @@ const dur = s => {
   const m = s / 60 | 0;
   return m < 60 ? `${m} min` : `${m / 60 | 0} h ${m % 60} min`;
 };
+const PAGE_VERSION = (() => {
+  try {
+    return new URL(document.currentScript.src).searchParams.get("v");
+  } catch (e) {
+    return null;
+  }
+})();
 const JOB = {
   running: {
     say: "Analysing",
@@ -1052,6 +1059,122 @@ function Line({
   })));
 }
 const placeInLine = f => Math.min(...f.jobs.map(j => j.status === "queued" ? 0 : j.line_position || 999));
+const same = (a, b) => (a || "").toLowerCase() === (b || "").toLowerCase();
+function Computers({
+  folders,
+  cfg,
+  host,
+  limits,
+  wells,
+  waiting,
+  onLog
+}) {
+  const slurm = cfg.executor === "slurm";
+  const running = folders.flatMap(f => f.jobs.filter(j => j.status === "running").map(j => ({
+    f,
+    j
+  })));
+  const net = running.filter(x => x.j.job === "network"),
+    scans = running.filter(x => x.j.job === "activity");
+  let cards;
+  if (slurm) {
+    const names = (cfg.slurm_nodes || []).map(n => n.node).filter(Boolean);
+    net.forEach(({
+      j
+    }) => {
+      if (j.worker && !names.some(n => same(n, j.worker))) names.push(j.worker);
+    });
+    cards = names.map(n => ({
+      name: n,
+      here: same(n, host),
+      net: net.filter(x => same(x.j.worker, n)),
+      slots: 1,
+      node: true
+    }));
+    const unplaced = net.filter(x => !x.j.worker);
+    if (unplaced.length) cards.push({
+      name: "Lab cluster",
+      note: "computer not known yet",
+      net: unplaced,
+      slots: unplaced.length
+    });
+  } else cards = [{
+    name: host || "This computer",
+    here: true,
+    net,
+    slots: Math.max(1, limits?.network || 1)
+  }];
+  if (scans.length && !cards.some(c => c.here)) cards.push({
+    name: host || "This computer",
+    here: true,
+    net: [],
+    slots: 0
+  });
+  const nodes = cards.filter(c => c.node),
+    busy = nodes.filter(c => c.net.length).length,
+    total = nodes.length;
+  const label = f => {
+    const dt = prettyDate(f.date);
+    return `${dt.big}${dt.year ? " " + dt.year : ""}`;
+  };
+  return React.createElement("div", {
+    className: "sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "On each computer"), React.createElement("div", {
+    className: "sec-d"
+  }, slurm ? `${busy} of ${total} computer${total === 1 ? "" : "s"} busy` : `${net.length} of ${cards[0].slots} Network slot${cards[0].slots === 1 ? "" : "s"} in use`)), React.createElement("div", {
+    className: "machs"
+  }, cards.map(c => {
+    const free = Math.max(0, c.slots - c.net.length);
+    return React.createElement("div", {
+      className: "mach" + (c.net.length ? " busy" : ""),
+      key: c.name
+    }, React.createElement("div", {
+      className: "mach-h"
+    }, React.createElement("span", {
+      className: "dot " + (c.net.length || !c.slots ? "run" : "wait")
+    }), React.createElement("span", {
+      className: "mach-n"
+    }, c.name), c.here && React.createElement("span", {
+      className: "hint-s"
+    }, "this computer"), c.note && React.createElement("span", {
+      className: "hint-s"
+    }, c.note)), c.net.map(({
+      f,
+      j
+    }) => {
+      const s = wells[f.folder]?.summary;
+      return React.createElement("div", {
+        className: "mach-j",
+        key: j.path
+      }, React.createElement("div", {
+        className: "mach-d"
+      }, label(f)), React.createElement("div", {
+        className: "mach-p"
+      }, prettyProject(f.project)), React.createElement("div", {
+        className: "hint-s"
+      }, j.backfill ? "Master Sheet" : j.started_by ? `started by ${j.started_by}` : "", j.started_at ? ` · running ${dur((Date.now() - Date.parse(j.started_at)) / 1e3)}` : ""), s?.wells > 0 && React.createElement("div", {
+        className: "hint-s"
+      }, s.complete, " of ", s.wells, " wells finished so far"), j.log && React.createElement("button", {
+        className: "btn ghost sm",
+        onClick: () => onLog(f)
+      }, React.createElement(Lines, {
+        s: 13
+      }), " Log"));
+    }), free > 0 && React.createElement("div", {
+      className: "mach-free"
+    }, c.slots > 1 ? `${free} slot${free === 1 ? "" : "s"} free` : "Free", React.createElement("span", {
+      className: "hint-s"
+    }, waiting ? " · the next date starts in a moment" : " · nothing is waiting")), c.here && scans.length > 0 && React.createElement("div", {
+      className: "hint-s mach-s"
+    }, "Activity scan", scans.length === 1 ? "" : "s", " here: ", scans.map(({
+      f
+    }) => `${label(f)} ${prettyProject(f.project)}`).join(" · ")));
+  })));
+}
 function Progress({
   folders,
   reports,
@@ -1064,7 +1187,10 @@ function Progress({
   onResume,
   onPriority,
   feed,
-  goAdd
+  goAdd,
+  cfg,
+  host,
+  limits
 }) {
   const now = folders.filter(f => folderState(f.jobs) === "running");
   const next = folders.filter(f => folderState(f.jobs) === "dispatched").sort((a, b) => placeInLine(a) - placeInLine(b));
@@ -1106,7 +1232,15 @@ function Progress({
     onResume: onResume,
     onPriority: onPriority
   });
-  return React.createElement(React.Fragment, null, React.createElement("div", {
+  return React.createElement(React.Fragment, null, cfg && React.createElement(Computers, {
+    folders: folders,
+    cfg: cfg,
+    host: host,
+    limits: limits,
+    wells: wells,
+    waiting: next.length > 0,
+    onLog: onLog
+  }), React.createElement("div", {
     className: "sec now-sec"
   }, React.createElement("div", {
     className: "sec-h"
@@ -3171,15 +3305,51 @@ const OLD_SAY = {
 };
 const oldSay = st => OLD_SAY[st] || [st || "—", "wait"];
 const shortPath = p => (p || "").replace(/^.*\/rbs_maxtwo_desktop\//, "");
+const severalDates = label => {
+  const m = /^(\d{6})-(\d{6})_(\d+)dates$/.exec(label || "");
+  if (!m) return null;
+  const a = prettyDate(m[1]),
+    b = prettyDate(m[2]);
+  return `${m[3]} dates, ${a.big} ${a.year} to ${b.big} ${b.year}`;
+};
+const datesIn = r => +(/_(\d+)dates$/.exec(r.label) || [0, 0])[1];
 function SheetProjects({
   user,
   toast,
-  onChange
+  onChange,
+  reports
 }) {
   const [d, setD] = useState(null),
     [q, setQ] = useState(""),
     [busy, setBusy] = useState(false),
     [all, setAll] = useState(false);
+  const [open, setOpen] = useState({}),
+    [doneOf, setDoneOf] = useState({});
+  const fetchDone = useCallback(name => api(`/api/backfill/dates?state=done&sheet=${encodeURIComponent(name)}&limit=1000`).then(r => setDoneOf(x => ({
+    ...x,
+    [name]: r.dates
+  }))).catch(e => setDoneOf(x => Array.isArray(x[name]) ? x : {
+    ...x,
+    [name]: {
+      error: e.message
+    }
+  })), []);
+  const showReports = name => {
+    const o = !open[name];
+    setOpen(x => ({
+      ...x,
+      [name]: o
+    }));
+    if (o) fetchDone(name);
+  };
+  useEffect(() => {
+    const names = Object.keys(open).filter(k => open[k]);
+    if (!names.length) return;
+    const t = setInterval(() => {
+      if (!document.hidden) names.forEach(fetchDone);
+    }, 30000);
+    return () => clearInterval(t);
+  }, [open, fetchDone]);
   const load = useCallback(() => api("/api/backfill/projects").then(setD).catch(() => setD({
     projects: []
   })), []);
@@ -3247,10 +3417,13 @@ function SheetProjects({
     className: "n"
   }, "Done"), React.createElement("th", null, "Order"), React.createElement("th", null))), React.createElement("tbody", null, shown.map(p => {
     const c = p.counts || {},
-      done = (c.done || 0) + (c.nothing || 0);
-    return React.createElement("tr", {
+      done = (c.done || 0) + (c.nothing || 0),
+      dates = doneOf[p.name];
+    const mine = new Set(Array.isArray(dates) ? dates.map(t => t.project) : []);
+    const whole = mine.size ? Object.values(reports || {}).filter(r => mine.has(r.project) && severalDates(r.label)).sort((a, b) => datesIn(b) - datesIn(a) || (b.mtime || 0) - (a.mtime || 0))[0] : null;
+    return React.createElement(React.Fragment, {
       key: p.name
-    }, React.createElement("td", null, React.createElement("b", null, p.name)), React.createElement("td", {
+    }, React.createElement("tr", null, React.createElement("td", null, React.createElement("b", null, p.name)), React.createElement("td", {
       className: "hint-s mono"
     }, p.folders.map(shortPath).join(" · ") || "—"), React.createElement("td", {
       className: "n"
@@ -3265,7 +3438,13 @@ function SheetProjects({
         whiteSpace: "nowrap",
         textAlign: "right"
       }
-    }, p.order !== "normal" ? React.createElement("button", {
+    }, (c.done || 0) > 0 && React.createElement("button", {
+      className: "btn sm",
+      "aria-expanded": !!open[p.name],
+      onClick: () => showReports(p.name)
+    }, React.createElement(Doc, {
+      s: 13
+    }), " Reports"), p.order !== "normal" ? React.createElement("button", {
       className: "btn ghost sm",
       disabled: !user || busy,
       onClick: () => set(p.name, "normal")
@@ -3277,7 +3456,35 @@ function SheetProjects({
       className: "btn ghost sm",
       disabled: !user || busy,
       onClick: () => set(p.name, "skip")
-    }, "Leave out"))));
+    }, "Leave out")))), open[p.name] && React.createElement("tr", {
+      className: "sub"
+    }, React.createElement("td", {
+      colSpan: 5
+    }, !dates ? React.createElement("span", {
+      className: "hint-s"
+    }, "Looking for its finished dates\u2026") : dates.error ? React.createElement("span", {
+      className: "hint-s"
+    }, "Could not list its dates: ", dates.error) : dates.length === 0 ? React.createElement("span", {
+      className: "hint-s"
+    }, "None of its dates is done yet.") : React.createElement("div", {
+      className: "reps"
+    }, whole && React.createElement("span", {
+      className: "rep-i whole"
+    }, React.createElement("span", null, React.createElement("b", null, "All in one"), " ", React.createElement("span", {
+      className: "hint-s"
+    }, severalDates(whole.label))), React.createElement(ReportLink, {
+      report: whole
+    })), dates.map(t => {
+      const dt = prettyDate(t.date);
+      return React.createElement("span", {
+        className: "rep-i",
+        key: t.path
+      }, React.createElement("span", null, React.createElement("b", null, dt.big), " ", React.createElement("span", {
+        className: "hint-s"
+      }, dt.year)), React.createElement(ReportLink, {
+        report: (reports || {})[`${t.project}/${t.date}`]
+      }));
+    })))));
   })))), !all && !ql && rows.length > shown.length && React.createElement("div", {
     style: {
       marginTop: 10
@@ -3305,7 +3512,8 @@ function OldProjects({
   user,
   toast,
   goSettings,
-  reports
+  reports,
+  host
 }) {
   const [s, setS] = useState(null);
   const [list, setList] = useState(null);
@@ -3446,7 +3654,7 @@ function OldProjects({
     className: "tw"
   }, React.createElement("table", {
     className: "tbl"
-  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null, "Analysis"), React.createElement("th", null, "State"), React.createElement("th", null, "Note"))), React.createElement("tbody", null, s.running.map(r => {
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null, "Analysis"), React.createElement("th", null, "Computer"), React.createElement("th", null, "State"), React.createElement("th", null, "Note"))), React.createElement("tbody", null, s.running.map(r => {
     const dt = prettyDate(r.date),
       {
         say,
@@ -3456,7 +3664,7 @@ function OldProjects({
       key: r.key
     }, React.createElement("td", null, React.createElement("b", null, dt.big), " ", React.createElement("span", {
       className: "hint-s"
-    }, dt.year)), React.createElement("td", null, prettyProject(r.project)), React.createElement("td", null, jobName(r.job)), React.createElement("td", null, React.createElement("span", {
+    }, dt.year)), React.createElement("td", null, prettyProject(r.project)), React.createElement("td", null, jobName(r.job)), React.createElement("td", null, r.worker || (r.job === "activity" && r.status === "running" ? host || "this computer" : "")), React.createElement("td", null, React.createElement("span", {
       className: "stamp " + k
     }, say)), React.createElement("td", {
       className: "hint-s"
@@ -3473,17 +3681,17 @@ function OldProjects({
     className: "tw"
   }, React.createElement("table", {
     className: "tbl"
-  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null, "Finished"), React.createElement("th", null))), React.createElement("tbody", null, recent.dates.map(d => {
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Report"), React.createElement("th", null, "Project"), React.createElement("th", null, "Finished"))), React.createElement("tbody", null, recent.dates.map(d => {
     const dt = prettyDate(d.date);
     return React.createElement("tr", {
       key: d.path
     }, React.createElement("td", null, React.createElement("b", null, dt.big), " ", React.createElement("span", {
       className: "hint-s"
-    }, dt.year)), React.createElement("td", null, prettyProject(d.project)), React.createElement("td", {
-      className: "hint-s"
-    }, d.finished ? ago(d.finished) : ""), React.createElement("td", null, React.createElement(ReportLink, {
+    }, dt.year)), React.createElement("td", null, React.createElement(ReportLink, {
       report: reportOf(d)
-    })));
+    })), React.createElement("td", null, prettyProject(d.project)), React.createElement("td", {
+      className: "hint-s"
+    }, d.finished ? ago(d.finished) : ""));
   }))))), s.failed.length > 0 && React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
@@ -3559,6 +3767,7 @@ function OldProjects({
   }, React.createElement(SheetProjects, {
     user: user,
     toast: toast,
+    reports: reports,
     onChange: () => {
       load();
       loadList();
@@ -3624,22 +3833,22 @@ function OldProjects({
     className: "tw"
   }, React.createElement("table", {
     className: "tbl"
-  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null, "Folder"), React.createElement("th", null, "State"), React.createElement("th", null, "Note"), React.createElement("th", null))), React.createElement("tbody", null, list.dates.map(d => {
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Report"), React.createElement("th", null, "Project"), React.createElement("th", null, "Folder"), React.createElement("th", null, "State"), React.createElement("th", null, "Note"))), React.createElement("tbody", null, list.dates.map(d => {
     const dt = prettyDate(d.date),
       [say, k] = oldSay(d.state);
     return React.createElement("tr", {
       key: d.path
     }, React.createElement("td", null, React.createElement("b", null, dt.big), " ", React.createElement("span", {
       className: "hint-s"
-    }, dt.year)), React.createElement("td", null, prettyProject(d.project)), React.createElement("td", {
+    }, dt.year)), React.createElement("td", null, d.state === "done" && React.createElement(ReportLink, {
+      report: reportOf(d)
+    })), React.createElement("td", null, prettyProject(d.project)), React.createElement("td", {
       className: "hint-s mono"
     }, shortPath(d.path)), React.createElement("td", null, React.createElement("span", {
       className: "stamp " + k
     }, say)), React.createElement("td", {
       className: "hint-s"
-    }, d.detail || "", d.finished && d.state !== "waiting" ? ` · ${ago(d.finished)}` : ""), React.createElement("td", null, d.state === "done" && React.createElement(ReportLink, {
-      report: reportOf(d)
-    })));
+    }, d.detail || "", d.finished && d.state !== "waiting" ? ` · ${ago(d.finished)}` : ""));
   })))), list && list.total > list.dates.length && React.createElement("div", {
     style: {
       marginTop: 10
@@ -4842,7 +5051,15 @@ function App({
     className: "wrap"
   }, React.createElement("h1", {
     className: "sr"
-  }, "MEA Bench \u2014 analysis control"), React.createElement("header", {
+  }, "MEA Bench \u2014 analysis control"), PAGE_VERSION && status?.app_version && String(status.app_version) !== PAGE_VERSION && React.createElement("div", {
+    className: "stale",
+    role: "status"
+  }, "This page was updated on the server. Reload to see the newest version.", React.createElement("button", {
+    className: "btn ink sm",
+    onClick: () => location.reload()
+  }, React.createElement(Again, {
+    s: 13
+  }), " Reload")), React.createElement("header", {
     className: "top rise",
     style: {
       "--i": 0
@@ -4948,7 +5165,10 @@ function App({
     onResume: onResume,
     onPriority: onPriority,
     feed: feed,
-    goAdd: () => setTab("add")
+    goAdd: () => setTab("add"),
+    cfg: cfg,
+    host: status?.host,
+    limits: status?.limits
   })), !runId && tab === "add" && React.createElement(AddRecordings, {
     projects: projects,
     toast: toast,
@@ -4965,7 +5185,8 @@ function App({
     user: user,
     toast: toast,
     goSettings: () => setTab("settings"),
-    reports: reports
+    reports: reports,
+    host: status?.host
   }), !runId && tab === "settings" && React.createElement(Settings, {
     cfg: cfg,
     setCfg: setCfg,

@@ -9,6 +9,7 @@ does not exist.
 import http.cookiejar
 import json
 import os
+import socket
 import time
 import unittest
 import urllib.error
@@ -63,6 +64,20 @@ class ApiTest(unittest.TestCase):
         code, cfg, _ = call("/api/config")
         for k in ("watch_dirs", "driver_options", "run_network", "run_activity"):
             self.assertIn(k, cfg)
+
+    def test_status_says_where_the_bench_runs_and_which_page_is_current(self):
+        # The computer cards on Progress put Activity scans on the bench's own
+        # computer; an open page older than the server's says so.
+        _, s, _ = call("/api/status")
+        self.assertTrue(s["host"])
+        if "localhost" in URL or "127.0.0.1" in URL:
+            self.assertEqual(s["host"], socket.gethostname())
+        _, page, _ = call("/")
+        self.assertIn(f'/static/app.js?v={s["app_version"]}"', page.decode())
+
+    def test_one_projects_dates_by_its_name_on_the_sheet(self):
+        code, d, _ = call("/api/backfill/dates?sheet=No%20such%20project&state=done")
+        self.assertEqual((code, d["total"], d["dates"]), (200, 0, []))
 
     def test_status_rows_link_to_history(self):
         _, s, _ = call("/api/status")

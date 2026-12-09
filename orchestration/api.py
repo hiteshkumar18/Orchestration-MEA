@@ -38,6 +38,7 @@ import argparse
 import dataclasses
 import logging
 import os
+import socket
 import sys
 import threading
 import time
@@ -1093,6 +1094,10 @@ def api_status():
     # How many jobs a Start would resume, so the UI can say so beforehand
     # rather than the operator watching the whole previous queue reappear.
     snap["resumable"] = len(watcher.resumable())
+    # Where the bench itself runs (Activity scans run here), and which page
+    # is current, so a page loaded before an update can say it is out of date.
+    snap["host"] = socket.gethostname()
+    snap["app_version"] = _app_version()
     # Each row's run in the history, so the UI can open its detail page.
     if watcher.history is not None:
         for r in snap.get("runs", []):
@@ -1198,9 +1203,9 @@ def api_backfill():
 
 @app.get("/api/backfill/dates")
 def api_backfill_dates(state: str = "", q: str = "", limit: int = 200, offset: int = 0,
-                       newest: bool = False):
+                       newest: bool = False, sheet: str = ""):
     return get_feeder().db.list(state=state, q=q.strip(), limit=max(1, min(limit, 1000)),
-                                offset=max(0, offset), newest=newest)
+                                offset=max(0, offset), newest=newest, sheet=sheet.strip())
 
 
 @app.post("/api/backfill/read")
@@ -1926,14 +1931,21 @@ def api_audit(limit: int = 100):
 # --------------------------------------------------------------------------- #
 # Frontend
 # --------------------------------------------------------------------------- #
+def _app_version() -> str:
+    """The page's version: app.js's mtime, so a rebuilt UI is never served
+    from cache and an open page can tell it is older than the server's."""
+    app_js = FRONTEND.parent / "app.js"
+    try:
+        return str(int(app_js.stat().st_mtime))
+    except OSError:
+        return "0"
+
+
 @app.get("/")
 def index():
     if not FRONTEND.exists():
         return JSONResponse({"error": f"Frontend not found at {FRONTEND}"}, status_code=500)
-    # Stamp app.js with its mtime so a rebuilt UI is never served from cache.
-    app_js = FRONTEND.parent / "app.js"
-    version = str(int(app_js.stat().st_mtime)) if app_js.exists() else "0"
-    return HTMLResponse(FRONTEND.read_text().replace("__APP_VERSION__", version),
+    return HTMLResponse(FRONTEND.read_text().replace("__APP_VERSION__", _app_version()),
                         headers={"Cache-Control": "no-cache"})
 
 
