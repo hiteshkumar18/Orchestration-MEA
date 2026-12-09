@@ -72,6 +72,94 @@ class ActivityOnlyReportTest(unittest.TestCase):
         self.assertTrue((Path(res["report"]).parent / "tables" / "activity_qc.csv").is_file())
 
 
+    @unittest.skipUnless(Path(REPORT_PY).exists(), "needs MEA-Analysis's Python for the report")
+    def test_a_blank_plating_date_does_not_stop_the_report(self):
+        # Older recordings leave the plating date blank; the report was not built at all.
+        for f in (self.project / "ActivityScan").rglob("summary.json"):
+            s = json.loads(f.read_text())
+            for w in s["wells"]:
+                w["plating_date"] = ""
+            f.write_text(json.dumps(s))
+        r = self.run_report("--project-dir", str(self.project), "--dates", "260821")
+        self.assertEqual(r.returncode, 0, r.stdout[-800:] + r.stderr[-800:])
+        res = json.loads(r.stdout[r.stdout.rfind("\n{") + 1:])
+        self.assertEqual(res["built"], {"260821": True})
+        self.assertNotIn("days in vitro", Path(res["report"]).read_text())
+
+    @unittest.skipUnless(Path(REPORT_PY).exists(), "needs MEA-Analysis's Python for the report")
+    def test_a_plating_date_gives_the_days_in_vitro(self):
+        r = self.run_report("--project-dir", str(self.project), "--dates", "260821")
+        res = json.loads(r.stdout[r.stdout.rfind("\n{") + 1:])
+        self.assertIn("7 days in vitro", Path(res["report"]).read_text())
+
+    def test_plating_dates_as_maxwell_writes_them(self):
+        from datetime import date
+        self.assertEqual(make_report.plating_date("14.8.2026"), date(2026, 8, 14))
+        self.assertEqual(make_report.plating_date(" 05.09.23 "), date(2023, 9, 5))
+        for blank in ("", " ", "nan", "2023-09-05", None):
+            self.assertIsNone(make_report.plating_date(blank))
+
+
+class ReportListTest(unittest.TestCase):
+    """The report each finished date opens: its own, or its page in a report
+    of several dates; and a report that could not be built is said to have
+    failed, not to be ready."""
+
+    def setUp(self):
+        import api
+        from unittest import mock
+        self.api = api
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name) / "results"
+        cfg = mock.Mock(output_dir=str(self.out), resolve_driver_python=lambda: sys.executable)
+        p = mock.patch.object(api, "_watcher", mock.Mock(cfg=cfg))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def page(self, *parts, age=0):
+        f = self.out.joinpath(*parts)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("<html></html>")
+        t = time.time() - age
+        os.utime(f, (t, t))
+        return f
+
+    def test_each_date_of_a_report_of_several_has_its_own(self):
+        two = ("P", "AI_HANDOFF", "20261208_121903_261120-261127_2dates", "report")
+        overview = self.page(*two, "report.html")
+        a = self.page(*two, "dates", "261120", "report.html")
+        b = self.page(*two, "dates", "261127", "report.html", age=100)
+        newer = self.page("P", "AI_HANDOFF", "20261209_090000_261127", "report", "report.html", age=10)
+        got = {f"{r['project']}/{r['label']}": r["path"] for r in self.api.api_reports()["reports"]}
+        self.assertEqual(got["P/261120"], str(a))
+        self.assertEqual(got["P/261127"], str(newer), "the newest report of a date is the one shown")
+        self.assertEqual(got["P/261120-261127_2dates"], str(overview))
+        for f in (a, b, overview):
+            self.assertEqual(str(self.api.api_report_view(str(f)).path), str(f.resolve()))
+
+    def test_a_report_that_could_not_be_built_is_a_failure(self):
+        from unittest import mock
+        script = self.out / "fake_make_report.py"
+        self.out.mkdir(parents=True)
+        script.write_text(
+            "import json, pathlib, sys\n"
+            "h = pathlib.Path(sys.argv[sys.argv.index('--project-dir') + 1]) / 'AI_HANDOFF' / 'x_231113'\n"
+            "(h / 'report').mkdir(parents=True)\n"
+            "print('FAILED 231113: ValueError: invalid literal for int()')\n"
+            "print(json.dumps({'report': str(h / 'report' / 'report.html'), 'folder': str(h),\n"
+            "                  'dates': ['231113'], 'built': {'231113': False}, 'network_wells': 6,\n"
+            "                  'activity_runs': 0, 'built_at': ''}, indent=2))\n"
+            "sys.exit(1)\n")
+        pdir = self.out / "CDKL5"
+        pdir.mkdir()
+        with mock.patch.object(self.api, "REPORT_SCRIPT", script):
+            with self.assertRaises(RuntimeError) as cm:
+                self.api._build_package(pdir, ["231113"], "")
+        self.assertIn("the report for 231113 could not be built", str(cm.exception))
+        self.assertIn("ValueError", str(cm.exception))
+
+
 class PromptTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

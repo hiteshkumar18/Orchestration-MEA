@@ -1197,9 +1197,10 @@ def api_backfill():
 
 
 @app.get("/api/backfill/dates")
-def api_backfill_dates(state: str = "", q: str = "", limit: int = 200, offset: int = 0):
+def api_backfill_dates(state: str = "", q: str = "", limit: int = 200, offset: int = 0,
+                       newest: bool = False):
     return get_feeder().db.list(state=state, q=q.strip(), limit=max(1, min(limit, 1000)),
-                                offset=max(0, offset))
+                                offset=max(0, offset), newest=newest)
 
 
 @app.post("/api/backfill/read")
@@ -1616,6 +1617,11 @@ def _build_package(pdir: Path, dates: Optional[list[str]], requirements: str,
     except ValueError:
         tail = (r.stderr or r.stdout).strip().splitlines()[-3:]
         raise RuntimeError(f"{pdir.name}: the report could not be made — " + " / ".join(tail))
+    failed = [d for d, ok in (res.get("built") or {}).items() if not ok]
+    if failed:
+        why = [ln for ln in out.splitlines() if ln.startswith("FAILED ")][:3]
+        raise RuntimeError(f"{pdir.name}: the report for {', '.join(failed)} could not be built"
+                           + (f" — {' / '.join(why)}" if why else ""))
     folder = Path(res["folder"])
     input_dir = ""
     try:
@@ -1794,11 +1800,13 @@ def api_handoff(payload: HandoffPayload, request: Request):
 # Finished reports (read-only)
 # --------------------------------------------------------------------------- #
 def _report_files() -> list[Path]:
-    """report.html files written into handoff folders under the output dir."""
+    """report.html files written into handoff folders under the output dir:
+    each handoff's own, and each date's inside a report of several dates."""
     out = get_watcher().cfg.output_dir
     if not out or not Path(out).is_dir():
         return []
     return sorted(Path(out).glob("*/AI_HANDOFF/*/report/report.html")) + \
+        sorted(Path(out).glob("*/AI_HANDOFF/*/report/dates/*/report.html")) + \
         sorted(Path(out).glob("AI_HANDOFF/*/report/report.html"))
 
 
@@ -1811,12 +1819,18 @@ def api_reports():
     """
     latest: dict[str, dict] = {}
     for f in _report_files():
-        hdir = f.parent.parent
+        if f.parent.parent.name == "dates":
+            # One date of a report of several: .../<handoff>/report/dates/<date>/report.html.
+            # It counts for that date, so the date has its own report to open.
+            hdir, date_label = f.parents[3], f.parent.name
+        else:
+            hdir, date_label = f.parent.parent, None
         stamp, _, label = hdir.name.partition("_")
         stamp2, _, label2 = label.partition("_")
         if stamp2.isdigit():                      # <date>_<time>_<label>
             stamp, label = f"{stamp}_{stamp2}", label2
         project = hdir.parent.parent.name if hdir.parent.parent != Path(get_watcher().cfg.output_dir) else ""
+        label = date_label or label
         key = f"{project}/{label}"
         try:
             mtime = f.stat().st_mtime
