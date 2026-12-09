@@ -1,0 +1,44 @@
+# The lab's live MEA Bench (benshalom-labtower1, port 8000), as a systemd user
+# service of the bench account. It starts at boot (linger is on for that
+# account), once the results folder and the cluster's shared folder are
+# mounted, and starts again whenever it stops on its own. No root needed:
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/mea-bench.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now mea-bench
+#
+# Status:   systemctl --user status mea-bench
+# Logs:     journalctl --user -u mea-bench -f
+# Restart:  systemctl --user restart mea-bench   (see docs/DEPLOYMENT.md first)
+#
+# A restart does not stop the analyses on the cluster: the bench follows them
+# again. Analyses on this computer are cut short and carried on by themselves
+# when it is back (finished wells are kept).
+
+[Unit]
+Description=MEA Bench (live, port 8000)
+Documentation=https://github.com/hiteshkumar18/Orchestration-MEA/blob/main/docs/DEPLOYMENT.md
+After=network-online.target
+# Keep trying however often it stops: a results disk that is down for an hour
+# is a reason to wait, not to give up.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/Vol20tb1/user_workspaces/hitesh/Orchestration-MEA
+# Both come from BenShalomLabServer over NFS and can come up after this
+# computer (or not at all while that server is down). Started before them, the
+# bench would see empty local folders: wait for them instead.
+ExecStartPre=/bin/sh -c 'until mountpoint -q /mnt/MaxwellData_Backup/MEA_Analysis && mountpoint -q /mnt/mea-cluster; do sleep 15; done'
+# The lab-jobs group, which the results folder needs (as in the manual start).
+ExecStart=/usr/bin/sg lab-jobs -c 'exec ./run.sh'
+TimeoutStartSec=infinity
+Restart=always
+RestartSec=30
+# Stopping ends the bench and what it runs on this computer, all of it.
+KillMode=control-group
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target
