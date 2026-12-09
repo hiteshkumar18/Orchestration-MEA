@@ -393,7 +393,10 @@ class MasterDB:
                                     "GROUP BY state").fetchall()
         return {r["state"]: r["n"] for r in rows}
 
-    def list(self, state: str = "", q: str = "", limit: int = 200, offset: int = 0) -> dict:
+    def list(self, state: str = "", q: str = "", limit: int = 200, offset: int = 0,
+             newest: bool = False) -> dict:
+        """Dates by state and text, oldest recording first; `newest`: the
+        most recently finished first."""
         where, args = ["in_sheet=1"], []
         if state:
             states = [s for s in state.split(",") if s in STATES]
@@ -406,7 +409,8 @@ class MasterDB:
         sql = " WHERE " + " AND ".join(where)
         with self._lock:
             total = self._db.execute(f"SELECT COUNT(*) FROM dates{sql}", args).fetchone()[0]
-            rows = self._db.execute(f"SELECT * FROM dates{sql} ORDER BY date, project, path "
+            order = "finished DESC, date, project, path" if newest else "date, project, path"
+            rows = self._db.execute(f"SELECT * FROM dates{sql} ORDER BY {order} "
                                     "LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
         return {"total": total, "dates": [dict(r) for r in rows]}
 

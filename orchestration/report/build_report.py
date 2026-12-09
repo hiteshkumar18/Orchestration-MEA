@@ -132,6 +132,17 @@ def table(df: pd.DataFrame, name: str, caption: str, index=False) -> str:
             f"<thead><tr>{head}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>")
 
 
+def plating_date(text):
+    """A plating date as MaxWell writes it (25.09.2023), or None: older
+    recordings leave it blank, and a blank must not stop the report."""
+    for fmt_ in ("%d.%m.%Y", "%d.%m.%y"):
+        try:
+            return datetime.strptime(str(text).strip(), fmt_).date()
+        except ValueError:
+            pass
+    return None
+
+
 def chip_colour_map(chips) -> dict:
     return {c: CHIP_COLOURS[i % len(CHIP_COLOURS)] for i, c in enumerate(sorted(chips))}
 
@@ -411,11 +422,9 @@ COL = chip_colour_map(all_chips)
 rec_dates = sorted({w["date"] for w in MANIFEST["network_wells"]} |
                    {r["date"] for r in MANIFEST["activity_runs"]})
 rec_date = datetime.strptime(rec_dates[0], "%y%m%d").date() if rec_dates else None
-plating = sorted(set(act["plating_date"].dropna())) if "plating_date" in act else []
-div = None
-if rec_date and len(plating) == 1:
-    d, m, y = (int(x) for x in plating[0].split("."))
-    div = (rec_date - date(y, m, d)).days
+plating = sorted({p for p in map(plating_date, act["plating_date"].dropna()) if p}) \
+    if "plating_date" in act else []
+div = (rec_date - plating[0]).days if rec_date and len(plating) == 1 else None
 groups = sorted(set(act["group"].dropna())) if "group" in act else []
 project = (MANIFEST["network_wells"][0]["project"] if MANIFEST["network_wells"]
            else Path(MANIFEST["folders_in_scope"][0]).parent.name if MANIFEST.get("folders_in_scope")
@@ -464,7 +473,7 @@ def network_page() -> str:
 
     P.append("<h2>Dataset</h2>")
     P.append(f"<p>Project <b>{html.escape(project)}</b>, recorded <b>{rec_date}</b>"
-             f"{f', plated {plating[0]} — <b>{div} days in vitro</b>' if div is not None else ''}. "
+             f"{f', plated {plating[0]:%d.%m.%Y} — <b>{div} days in vitro</b>' if div is not None else ''}. "
              f"Recording length {fmt(net['duration_s'].median())} s per well (derived as spikes ÷ mean rate "
              f"in unit_stats.csv). No experimental groups were entered in MaxWell (group labels: "
              f"{', '.join(html.escape(g) for g in groups) or 'none'}), so wells are compared by chip only.</p>")

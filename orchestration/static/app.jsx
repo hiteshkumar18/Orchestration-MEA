@@ -371,7 +371,7 @@ function LogDrawer({log,onClose,live}){
 // Not finished, and not already on hold: what "Hold" and "Reset queue" act on.
 const HOLDABLE=["dispatched","queued","running","interrupted","waiting"];
 
-function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPriority,i}){
+function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPriority,i,showProject}){
   const st=folderState(f.jobs), ji=jobInfo(st);
   const dt=prettyDate(f.date);
   const net=f.jobs.find(j=>j.job==="network"), scan=f.jobs.find(j=>j.job==="activity");
@@ -391,6 +391,7 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
       <div>
         <div className={"d-big"+(dt.year?"":" name")}>{dt.big}</div>
         {dt.year&&<div className="d-code">{dt.year} · {f.date}</div>}
+        {showProject&&<div className="d-proj">{prettyProject(f.project)}</div>}
       </div>
       <div className="mid">
         <div className="say">
@@ -432,9 +433,18 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
   </>);
 }
 
+// Where a date waits: sent to the cluster's own queue first, then by its
+// place in this server's line.
+const placeInLine=f=>Math.min(...f.jobs.map(j=>j.status==="queued"?0:(j.line_position||999)));
+
 function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onResume,onPriority,feed,goAdd}){
+  // What runs now and what is next are shown on top, so no one has to look
+  // for them; a date goes back to its project's place once it has finished.
+  const now=folders.filter(f=>folderState(f.jobs)==="running");
+  const next=folders.filter(f=>folderState(f.jobs)==="dispatched").sort((a,b)=>placeInLine(a)-placeInLine(b));
   const byProj={};
-  folders.forEach(f=>{(byProj[f.project]=byProj[f.project]||[]).push(f);});
+  folders.filter(f=>!now.includes(f)&&!next.includes(f))
+         .forEach(f=>{(byProj[f.project]=byProj[f.project]||[]).push(f);});
   if(!folders.length) return (
     <div className="ledger rise"><div className="empty">
       <div className="empty-t">Nothing in the notebook yet</div>
@@ -442,7 +452,22 @@ function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onRe
       <div style={{marginTop:18}}><button className="btn ink" onClick={goAdd}><Play s={12}/> Add recordings</button></div>
     </div></div>);
   let i=0;
+  const row=f=><Line key={f.folder} f={f} i={i++} report={reports[`${f.project}/${f.date}`]}
+                     wells={wells[f.folder]} open={!!openW[f.folder]} showProject
+                     onWells={onWells} onLog={onLog} onAgain={onAgain}
+                     onHold={onHold} onResume={onResume} onPriority={onPriority}/>;
   return (<>
+    <div className="sec now-sec">
+      <div className="sec-h"><div className="sec-t">Running now</div>
+        <div className="sec-d">{now.length?`${now.length} date${now.length===1?"":"s"} being analysed, by whoever started ${now.length===1?"it":"them"}`
+                                          :"Nothing is being analysed right now"}</div></div>
+      {now.length>0&&<div className="ledger now">{now.map(row)}</div>}
+    </div>
+    {next.length>0&&<div className="sec">
+      <div className="sec-h"><div className="sec-t">Next in line</div>
+        <div className="sec-d">{next.length} date{next.length===1?"":"s"} waiting, first in line at the top</div></div>
+      <div className="ledger">{next.map(row)}</div>
+    </div>}
     {Object.entries(byProj).map(([p,fs])=>(
       <div className="sec" key={p}>
         <div className="ledger">
@@ -1241,9 +1266,17 @@ function SheetProjects({user,toast,onChange}){
   </>);
 }
 
-function OldProjects({user,toast,goSettings}){
+// A finished date's report, to open in a new tab; or why there is none.
+function ReportLink({report}){
+  return report?<a className="btn ink sm" href={`/api/reports/view?path=${encodeURIComponent(report.path)}`}
+                   target="_blank" rel="noopener"><Doc s={14}/> Report</a>
+               :<span className="hint-s">no report yet</span>;
+}
+
+function OldProjects({user,toast,goSettings,reports}){
   const [s,setS]=useState(null);
   const [list,setList]=useState(null);
+  const [recent,setRecent]=useState(null);
   const [f,setF]=useState({state:"",q:""});
   const [limit,setLimit]=useState(100);
   const [busy,setBusy]=useState(false);
@@ -1253,6 +1286,10 @@ function OldProjects({user,toast,goSettings}){
     api("/api/backfill/dates?"+q).then(setList).catch(()=>setList({total:0,dates:[]}));},[f,limit]);
   useEffect(()=>{load();const t=setInterval(load,5000);return()=>clearInterval(t);},[load]);
   useEffect(()=>{loadList();const t=setInterval(()=>{if(!document.hidden)loadList();},15000);return()=>clearInterval(t);},[loadList]);
+  const loadRecent=useCallback(()=>{if(!document.hidden)api("/api/backfill/dates?state=done&newest=true&limit=25")
+    .then(setRecent).catch(()=>{});},[]);
+  useEffect(()=>{loadRecent();const t=setInterval(loadRecent,15000);return()=>clearInterval(t);},[loadRecent]);
+  const reportOf=d=>(reports||{})[`${d.project}/${d.date}`];
   const post=async(path,body,say)=>{setBusy(true);
     try{const r=await api(path,{method:"POST",body:JSON.stringify(body||{})});if(say)toast(...say(r));load();loadList();}
     catch(e){toast("Could not do that",e.message,"error");}finally{setBusy(false);}};
@@ -1298,6 +1335,18 @@ function OldProjects({user,toast,goSettings}){
       </tbody></table></div>}
     </div>
 
+    <div className="sec">
+      <div className="sec-h"><div className="sec-t">Recently done</div>
+        <div className="sec-d">{n("done")?`The last ${Math.min(25,n("done"))} of ${n("done")} done, newest first. Every date is under Every date below.`
+                                          :"No old date has finished yet"}</div></div>
+      {recent&&recent.dates.length>0&&<div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th>
+        <th>Finished</th><th/></tr></thead><tbody>
+        {recent.dates.map(d=>{const dt=prettyDate(d.date);return(
+          <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td>{prettyProject(d.project)}</td>
+            <td className="hint-s">{d.finished?ago(d.finished):""}</td><td><ReportLink report={reportOf(d)}/></td></tr>);})}
+      </tbody></table></div>}
+    </div>
+
     {s.failed.length>0&&<div className="sec">
       <div className="sec-h"><div className="sec-t">Failed</div>
         <div className="sec-d">Not tried again by themselves. Fix the cause, then put them back in line.</div>
@@ -1338,11 +1387,12 @@ function OldProjects({user,toast,goSettings}){
           <span className="hint-s">{list?`${list.total} date${list.total===1?"":"s"}`:"…"}</span>
         </div>
         {!list?<div className="skel" style={{height:120}}/>:list.dates.length===0?<div className="hint" style={{padding:"10px 2px"}}>No dates match.</div>:
-        <div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th><th>Folder</th><th>State</th><th>Note</th></tr></thead><tbody>
+        <div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th><th>Folder</th><th>State</th><th>Note</th><th/></tr></thead><tbody>
           {list.dates.map(d=>{const dt=prettyDate(d.date),[say,k]=oldSay(d.state);return(
             <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td>{prettyProject(d.project)}</td>
               <td className="hint-s mono">{shortPath(d.path)}</td><td><span className={"stamp "+k}>{say}</span></td>
-              <td className="hint-s">{d.detail||""}{d.finished&&d.state!=="waiting"?` · ${ago(d.finished)}`:""}</td></tr>);})}
+              <td className="hint-s">{d.detail||""}{d.finished&&d.state!=="waiting"?` · ${ago(d.finished)}`:""}</td>
+              <td>{d.state==="done"&&<ReportLink report={reportOf(d)}/>}</td></tr>);})}
         </tbody></table></div>}
         {list&&list.total>list.dates.length&&<div style={{marginTop:10}}>
           <button className="btn sm" onClick={()=>setLimit(l=>l+200)}>Show more</button></div>}
@@ -1900,7 +1950,7 @@ function App({user,onSignOut}){
       </>}
       {!runId&&tab==="add"&&<AddRecordings projects={projects} toast={toast} ask={ask} onQueued={()=>{refresh(true);setTab("progress");}}/>}
       {!runId&&tab==="reports"&&<AiReport cfg={cfg} reports={reports} toast={toast}/>}
-      {!runId&&tab==="old"&&<OldProjects user={user} toast={toast} goSettings={()=>setTab("settings")}/>}
+      {!runId&&tab==="old"&&<OldProjects user={user} toast={toast} goSettings={()=>setTab("settings")} reports={reports}/>}
       {!runId&&tab==="settings"&&<Settings cfg={cfg} setCfg={setCfg} schema={schema} shared={active>0||inLine} onSave={save} busy={busy} toast={toast}
                                             ask={ask} user={user} projects={projects} watching={watching} onProjects={()=>refresh(true)}/>}
 

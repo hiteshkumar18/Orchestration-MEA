@@ -103,6 +103,17 @@ def pretty(code: str) -> str:
         return code
 
 
+def plating_date(text):
+    """A plating date as MaxWell writes it (25.09.2023), or None: older
+    recordings leave it blank, and a blank must not stop the report."""
+    for fmt in ("%d.%m.%Y", "%d.%m.%y"):
+        try:
+            return datetime.strptime(str(text).strip(), fmt).date()
+        except ValueError:
+            pass
+    return None
+
+
 def manifest_for(pdir: Path, dates: list[str], watch_dir: str) -> dict:
     """The same MANIFEST.json shape handoff.py writes, for these dates."""
     net, act = [], []
@@ -174,9 +185,10 @@ def overview(report_dir: Path, dates: list[str], built: dict[str, bool], project
     # Days in vitro, when one plating date covers everything.
     xs = {d: datetime.strptime(d, "%y%m%d").date() for d in dates}
     xlabel = "Recording date"
-    if len(act) and "plating_date" in act and act["plating_date"].nunique() == 1:
-        dd, mm, yy = (int(v) for v in str(act["plating_date"].iloc[0]).split("."))
-        plated = date(yy, mm, dd)
+    plated = {plating_date(v) for v in act["plating_date"].dropna()} \
+        if len(act) and "plating_date" in act else set()
+    if len(plated) == 1 and None not in plated:
+        plated = plated.pop()
         xs = {d: (v - plated).days for d, v in xs.items()}
         xlabel = f"Days in vitro (plated {plated:%-d %b %Y})"
 

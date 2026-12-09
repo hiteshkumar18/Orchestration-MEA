@@ -935,7 +935,8 @@ function Line({
   onHold,
   onResume,
   onPriority,
-  i
+  i,
+  showProject
 }) {
   const st = folderState(f.jobs),
     ji = jobInfo(st);
@@ -962,7 +963,9 @@ function Line({
     className: "d-big" + (dt.year ? "" : " name")
   }, dt.big), dt.year && React.createElement("div", {
     className: "d-code"
-  }, dt.year, " \xB7 ", f.date)), React.createElement("div", {
+  }, dt.year, " \xB7 ", f.date), showProject && React.createElement("div", {
+    className: "d-proj"
+  }, prettyProject(f.project))), React.createElement("div", {
     className: "mid"
   }, React.createElement("div", {
     className: "say"
@@ -1048,6 +1051,7 @@ function Line({
     finished: !!netDone
   })));
 }
+const placeInLine = f => Math.min(...f.jobs.map(j => j.status === "queued" ? 0 : j.line_position || 999));
 function Progress({
   folders,
   reports,
@@ -1062,8 +1066,10 @@ function Progress({
   feed,
   goAdd
 }) {
+  const now = folders.filter(f => folderState(f.jobs) === "running");
+  const next = folders.filter(f => folderState(f.jobs) === "dispatched").sort((a, b) => placeInLine(a) - placeInLine(b));
   const byProj = {};
-  folders.forEach(f => {
+  folders.filter(f => !now.includes(f) && !next.includes(f)).forEach(f => {
     (byProj[f.project] = byProj[f.project] || []).push(f);
   });
   if (!folders.length) return React.createElement("div", {
@@ -1085,7 +1091,42 @@ function Progress({
     s: 12
   }), " Add recordings"))));
   let i = 0;
-  return React.createElement(React.Fragment, null, Object.entries(byProj).map(([p, fs]) => React.createElement("div", {
+  const row = f => React.createElement(Line, {
+    key: f.folder,
+    f: f,
+    i: i++,
+    report: reports[`${f.project}/${f.date}`],
+    wells: wells[f.folder],
+    open: !!openW[f.folder],
+    showProject: true,
+    onWells: onWells,
+    onLog: onLog,
+    onAgain: onAgain,
+    onHold: onHold,
+    onResume: onResume,
+    onPriority: onPriority
+  });
+  return React.createElement(React.Fragment, null, React.createElement("div", {
+    className: "sec now-sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "Running now"), React.createElement("div", {
+    className: "sec-d"
+  }, now.length ? `${now.length} date${now.length === 1 ? "" : "s"} being analysed, by whoever started ${now.length === 1 ? "it" : "them"}` : "Nothing is being analysed right now")), now.length > 0 && React.createElement("div", {
+    className: "ledger now"
+  }, now.map(row))), next.length > 0 && React.createElement("div", {
+    className: "sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "Next in line"), React.createElement("div", {
+    className: "sec-d"
+  }, next.length, " date", next.length === 1 ? "" : "s", " waiting, first in line at the top")), React.createElement("div", {
+    className: "ledger"
+  }, next.map(row))), Object.entries(byProj).map(([p, fs]) => React.createElement("div", {
     className: "sec",
     key: p
   }, React.createElement("div", {
@@ -3246,13 +3287,29 @@ function SheetProjects({
     onClick: () => setAll(true)
   }, "Show all ", rows.length)));
 }
+function ReportLink({
+  report
+}) {
+  return report ? React.createElement("a", {
+    className: "btn ink sm",
+    href: `/api/reports/view?path=${encodeURIComponent(report.path)}`,
+    target: "_blank",
+    rel: "noopener"
+  }, React.createElement(Doc, {
+    s: 14
+  }), " Report") : React.createElement("span", {
+    className: "hint-s"
+  }, "no report yet");
+}
 function OldProjects({
   user,
   toast,
-  goSettings
+  goSettings,
+  reports
 }) {
   const [s, setS] = useState(null);
   const [list, setList] = useState(null);
+  const [recent, setRecent] = useState(null);
   const [f, setF] = useState({
     state: "",
     q: ""
@@ -3284,6 +3341,15 @@ function OldProjects({
     }, 15000);
     return () => clearInterval(t);
   }, [loadList]);
+  const loadRecent = useCallback(() => {
+    if (!document.hidden) api("/api/backfill/dates?state=done&newest=true&limit=25").then(setRecent).catch(() => {});
+  }, []);
+  useEffect(() => {
+    loadRecent();
+    const t = setInterval(loadRecent, 15000);
+    return () => clearInterval(t);
+  }, [loadRecent]);
+  const reportOf = d => (reports || {})[`${d.project}/${d.date}`];
   const post = async (path, body, say) => {
     setBusy(true);
     try {
@@ -3395,6 +3461,29 @@ function OldProjects({
     }, say)), React.createElement("td", {
       className: "hint-s"
     }, r.detail || ""));
+  }))))), React.createElement("div", {
+    className: "sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "Recently done"), React.createElement("div", {
+    className: "sec-d"
+  }, n("done") ? `The last ${Math.min(25, n("done"))} of ${n("done")} done, newest first. Every date is under Every date below.` : "No old date has finished yet")), recent && recent.dates.length > 0 && React.createElement("div", {
+    className: "tw"
+  }, React.createElement("table", {
+    className: "tbl"
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null, "Finished"), React.createElement("th", null))), React.createElement("tbody", null, recent.dates.map(d => {
+    const dt = prettyDate(d.date);
+    return React.createElement("tr", {
+      key: d.path
+    }, React.createElement("td", null, React.createElement("b", null, dt.big), " ", React.createElement("span", {
+      className: "hint-s"
+    }, dt.year)), React.createElement("td", null, prettyProject(d.project)), React.createElement("td", {
+      className: "hint-s"
+    }, d.finished ? ago(d.finished) : ""), React.createElement("td", null, React.createElement(ReportLink, {
+      report: reportOf(d)
+    })));
   }))))), s.failed.length > 0 && React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
@@ -3535,7 +3624,7 @@ function OldProjects({
     className: "tw"
   }, React.createElement("table", {
     className: "tbl"
-  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null, "Folder"), React.createElement("th", null, "State"), React.createElement("th", null, "Note"))), React.createElement("tbody", null, list.dates.map(d => {
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null, "Folder"), React.createElement("th", null, "State"), React.createElement("th", null, "Note"), React.createElement("th", null))), React.createElement("tbody", null, list.dates.map(d => {
     const dt = prettyDate(d.date),
       [say, k] = oldSay(d.state);
     return React.createElement("tr", {
@@ -3548,7 +3637,9 @@ function OldProjects({
       className: "stamp " + k
     }, say)), React.createElement("td", {
       className: "hint-s"
-    }, d.detail || "", d.finished && d.state !== "waiting" ? ` · ${ago(d.finished)}` : ""));
+    }, d.detail || "", d.finished && d.state !== "waiting" ? ` · ${ago(d.finished)}` : ""), React.createElement("td", null, d.state === "done" && React.createElement(ReportLink, {
+      report: reportOf(d)
+    })));
   })))), list && list.total > list.dates.length && React.createElement("div", {
     style: {
       marginTop: 10
@@ -4873,7 +4964,8 @@ function App({
   }), !runId && tab === "old" && React.createElement(OldProjects, {
     user: user,
     toast: toast,
-    goSettings: () => setTab("settings")
+    goSettings: () => setTab("settings"),
+    reports: reports
   }), !runId && tab === "settings" && React.createElement(Settings, {
     cfg: cfg,
     setCfg: setCfg,
