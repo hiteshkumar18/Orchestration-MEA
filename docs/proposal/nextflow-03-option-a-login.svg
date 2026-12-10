@@ -1,0 +1,44 @@
+<svg class="dg" viewBox="-16 -16 1152 332" width="1152" height="332" role="img" aria-label="Option A: the pipeline is picked on the login page, per person; one queue sends each date to the Standard or Nextflow job; one project can end up split across both result folders." xmlns="http://www.w3.org/2000/svg"><defs><marker id="oa-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="oa-o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk-o"/></marker><marker id="oa-t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk-t"/></marker><marker id="oa-w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk-w"/></marker></defs><style>svg.dg { font-family: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif; }
+.dg .b { fill: #FFFFFF; stroke: #8C9993; stroke-width: 1.2; }
+.dg .b.ours { fill: #E1F0EC; stroke: #0C7366; }
+.dg .b.theirs { fill: #FAEBD7; stroke: #A9570B; }
+.dg .b.shared { fill: #FFFFFF; stroke: #8C9993; }
+.dg .b.new { stroke-dasharray: 5 3; stroke-width: 1.5; }
+.dg .b.ghost { fill: none; stroke: #8C9993; stroke-dasharray: 2 3; }
+.dg .g { fill: #EDF2EF; stroke: #C7D1CC; }
+.dg .gl { font: 600 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: .06em; fill: #56645E; }
+.dg .tt { font-size: 12.5px; font-weight: 600; fill: #16201C; }
+.dg .ts { font-size: 11px; fill: #56645E; }
+.dg .ch { font: 600 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: .05em; fill: #56645E; }
+.dg .cmp { font: 500 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; fill: #16201C; }
+.dg .cmp-t { font: 600 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; fill: #A9570B; }
+.dg .lane-o { font: 700 14px "Archivo", "Helvetica Neue", Arial, sans-serif; fill: #0C7366; }
+.dg .lane-t { font: 700 14px "Archivo", "Helvetica Neue", Arial, sans-serif; fill: #A9570B; }
+.dg .band-o { fill: #E1F0EC; fill-opacity: .5; stroke: #0C7366; stroke-opacity: .35; }
+.dg .band-t { fill: #FAEBD7; fill-opacity: .5; stroke: #A9570B; stroke-opacity: .35; }
+.dg .bl-o { font: 600 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: .05em; fill: #0C7366; }
+.dg .bl-t { font: 600 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: .05em; fill: #A9570B; }
+.dg .tag-t { font: 600 9px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: .06em; fill: #A9570B; }
+.dg .tag-o { font: 600 9px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: .06em; fill: #0C7366; }
+.dg .ar { fill: none; stroke: #66746E; stroke-width: 1.5; }
+.dg .ar.o { stroke: #0C7366; }
+.dg .ar.t { stroke: #A9570B; }
+.dg .ar.w { stroke: #B3261E; stroke-dasharray: 4 3; }
+.dg .ar.dim { stroke: #8C9993; stroke-dasharray: 3 3; }
+.dg .ar.dash { stroke-dasharray: 5 4; }
+.dg .mk { fill: #66746E; }
+.dg .mk-o { fill: #0C7366; }
+.dg .mk-t { fill: #A9570B; }
+.dg .mk-w { fill: #B3261E; }
+.dg .lbg { fill: #FFFFFF; }
+.dg .al { font: 500 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; fill: #56645E; }
+.dg .pick { fill: #16201C; }
+.dg .pick-t { font-size: 12.5px; font-weight: 600; fill: #F3F6F4; }
+.dg .seg { fill: none; stroke: #F3F6F4; stroke-opacity: .6; }
+.dg .seg.on { fill: #F3F6F4; stroke: #F3F6F4; stroke-opacity: 1; }
+.dg .seg-t { font: 500 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; fill: #F3F6F4; }
+.dg .seg-t.on { fill: #16201C; }
+.dg .wc { fill: #B3261E; }
+.dg .wx { font: 700 10px "IBM Plex Sans", "Segoe UI", system-ui, sans-serif; fill: #FFFFFF; }
+.dg .wt { font-size: 11.5px; font-weight: 600; fill: #B3261E; }
+</style><rect x="-16" y="-16" width="1152" height="332" fill="#FFFFFF"/><rect x="20" y="60" width="190" height="84" rx="8" class="pick"/><text x="115" y="82" text-anchor="middle" class="pick-t">Sign in, then pick</text><rect x="28" y="112" width="84" height="22" rx="5" class="seg on"/><text x="70" y="127" text-anchor="middle" class="seg-t on">Standard</text><rect x="118" y="112" width="84" height="22" rx="5" class="seg"/><text x="160" y="127" text-anchor="middle" class="seg-t">Nextflow</text><rect x="20" y="200" width="190" height="56" rx="6" class="b "/><text x="115" y="225" text-anchor="middle" class="tt">Master Sheet</text><text x="115" y="240" text-anchor="middle" class="ts">old dates</text><rect x="290" y="50" width="180" height="206" rx="6" class="b ours"/><text x="380" y="143.25" text-anchor="middle" class="tt">One queue</text><text x="380" y="158.25" text-anchor="middle" class="ts">each date takes</text><text x="380" y="171.75" text-anchor="middle" class="ts">its person&#x27;s pick</text><path d="M210,102 L290,102" class="ar " marker-end="url(#oa-a)"/><rect x="214.5" y="86" width="71" height="14" rx="3" class="lbg"/><text x="250" y="96" text-anchor="middle" class="al">their pick</text><path d="M210,228 L290,228" class="ar " marker-end="url(#oa-a)"/><rect x="220.8" y="212" width="58.4" height="14" rx="3" class="lbg"/><text x="250" y="222" text-anchor="middle" class="al">Standard</text><rect x="560" y="50" width="200" height="70" rx="6" class="b ours"/><text x="660" y="75.25" text-anchor="middle" class="tt">Standard job</text><text x="660" y="90.25" text-anchor="middle" class="ts">MEA-Analysis</text><text x="660" y="103.75" text-anchor="middle" class="ts">any of 3 machines</text><rect x="560" y="170" width="200" height="70" rx="6" class="b theirs new"/><text x="660" y="195.25" text-anchor="middle" class="tt">Nextflow job</text><text x="660" y="210.25" text-anchor="middle" class="ts">Kilosort4 + NWB</text><text x="660" y="223.75" text-anchor="middle" class="ts">GPU machine</text><text x="754" y="182" text-anchor="end" class="tag-t">NEW</text><path d="M470,85 L560,85" class="ar o" marker-end="url(#oa-o)"/><path d="M470,205 L560,205" class="ar t" marker-end="url(#oa-t)"/><rect x="860" y="50" width="220" height="70" rx="6" class="b ours"/><text x="970" y="82" text-anchor="middle" class="tt">Results disk</text><text x="970" y="97" text-anchor="middle" class="ts">MEA_Analysis/&lt;project&gt;</text><rect x="860" y="170" width="220" height="70" rx="6" class="b theirs"/><text x="970" y="195.25" text-anchor="middle" class="tt">Results disk</text><text x="970" y="210.25" text-anchor="middle" class="ts">MEA_Analysis_nextflow/</text><text x="970" y="223.75" text-anchor="middle" class="ts">&lt;project&gt;</text><path d="M760,85 L860,85" class="ar o" marker-end="url(#oa-o)"/><rect x="787.1" y="69" width="45.8" height="14" rx="3" class="lbg"/><text x="810" y="79" text-anchor="middle" class="al">writes</text><path d="M760,205 L860,205" class="ar t" marker-end="url(#oa-t)"/><rect x="787.1" y="189" width="45.8" height="14" rx="3" class="lbg"/><text x="810" y="199" text-anchor="middle" class="al">writes</text><path d="M970,120 L970,170" class="ar w" marker-end="url(#oa-w)" marker-start="url(#oa-w)"/><rect x="925.05" y="139" width="89.9" height="14" rx="3" class="lbg"/><text x="970" y="149" text-anchor="middle" class="al">same project?</text><circle cx="868" cy="274" r="7" class="wc"/><text x="868" y="278" text-anchor="middle" class="wx">!</text><text x="881" y="278" text-anchor="start" class="wt">people on one project can split it</text></svg>
