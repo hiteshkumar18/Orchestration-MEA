@@ -685,6 +685,24 @@ function AddRecordings({projects,toast,ask,onQueued}){
 }
 
 /* ── AI report tab ────────────────────────────────────────────────────── */
+// The first-look report covers the whole project; it is rebuilt after each export.
+function FirstLookLine({r,enabled,onBuild}){
+  const st=r?.state, busy=st==="queued"||st==="running";
+  const what=!r?"Not built yet. It is built after the next export.":
+    st==="running"?`Building, started ${ago(r.started)}`:
+    st==="queued"?"Waiting in line":
+    st==="done"?`Built ${ago(r.finished)}${r.seconds!=null?` in ${dur(r.seconds)}`:""}`:
+    st==="off"?"Not built: first-look reports were switched off":
+    (r.error||"Not built");
+  return (<div className="line">
+    <div><div className="d-big name">First look</div><div className="d-code">whole project · every date</div></div>
+    <div className="hint" style={st==="failed"?{color:"var(--red)"}:null}>{busy&&<span className="spin"/>} {what}</div>
+    <div className="acts">
+      {r?.url&&<a className="btn ink sm" target="_blank" rel="noopener" href={r.url}><Ext s={14}/> Open report</a>}
+      {enabled&&<button className="btn sm" disabled={busy} onClick={onBuild}><Play s={11}/> {st==="done"?"Rebuild":"Build now"}</button>}
+    </div></div>);
+}
+
 function AiReport({cfg,reports,toast}){
   const [text,setText]=useState(cfg.ai_requirements||"");
   const [saved,setSaved]=useState(cfg.ai_requirements||"");
@@ -700,6 +718,28 @@ function AiReport({cfg,reports,toast}){
       if(d?.state==="running")t=setTimeout(poll,2500);}).catch(()=>{});
     poll();return()=>{stop=true;clearTimeout(t);};
   },[busy]);
+  const [fl,setFl]=useState(null);
+  const [flForm,setFlForm]=useState(null);
+  const loadFl=()=>api("/api/first-look").then(d=>{setFl(d);
+    setFlForm(f=>f||{enabled:d.enabled,dir:d.dir,config:d.config,python:d.python});return d;}).catch(()=>null);
+  useEffect(()=>{
+    let t=null,stop=false;
+    const poll=()=>loadFl().then(d=>{if(stop)return;
+      const busy=(d?.projects||[]).some(x=>x.state==="queued"||x.state==="running");
+      t=setTimeout(poll,busy?4000:30000);});
+    poll();return()=>{stop=true;clearTimeout(t);};
+  },[]);
+  const flBy={};(fl?.projects||[]).forEach(x=>{flBy[x.project]=x;});
+  const buildFl=async p=>{
+    try{await api("/api/first-look/run",{method:"POST",body:JSON.stringify({project:p})});loadFl();
+        toast("First-look report",`${prettyProject(p)||p} is in line. It takes about 10 minutes.`);}
+    catch(e){toast("Could not start it",e.message,"error");}
+  };
+  const saveFl=async()=>{
+    try{const d=await api("/api/first-look/settings",{method:"POST",body:JSON.stringify(flForm)});setFl(d);
+        toast("Saved",d.enabled?"The first-look report is built after each export.":"First-look reports are off.");}
+    catch(e){toast("Not saved",e.message,"error");}
+  };
   const save=async(a=auto)=>{
     try{await api("/api/requirements",{method:"POST",body:JSON.stringify({text,auto_handoff:a})});
         setSaved(text);toast("Saved","Every new report will follow these instructions.");return true;}
@@ -732,6 +772,7 @@ function AiReport({cfg,reports,toast}){
                 <div className="acts"><a className="btn ink sm" target="_blank" rel="noopener"
                   href={`/api/reports/view?path=${encodeURIComponent(r.path)}`}><Ext s={14}/> Open report</a></div>
               </div>);})}
+            {(fl?.enabled||flBy[p])&&<FirstLookLine r={flBy[p]} enabled={fl?.enabled} onBuild={()=>buildFl(p)}/>}
           </div>))}
     </div>
 
@@ -761,6 +802,20 @@ function AiReport({cfg,reports,toast}){
             <div style={{marginTop:8}}><Code text={last.instruction}/></div>
             {last.errors?.length>0&&<div style={{marginTop:8}}><Callout kind="amber" icon={<Alert s={17}/>}>{last.errors.join(" · ")}</Callout></div>}</div>}
           {last?.state==="error"&&<div style={{marginTop:12}}><Callout kind="red" icon={<Alert s={17}/>}>{last.error}</Callout></div>}
+          {flForm&&<div style={{marginTop:18,paddingTop:14,borderTop:"1px solid var(--line)"}}>
+            <Switch id="fl-on" checked={!!flForm.enabled} onChange={v=>setFlForm({...flForm,enabled:v})}
+                    label="Build the first-look report after each export"
+                    hint="The lab’s report for a whole project (MEA_Bench_Reports), built on this computer one project at a time, about 10 minutes each. It reads the exports and the raw data, and writes only to its own reports folder."/>
+            {[["dir","MEA_Bench_Reports folder (holds run.sh)","/mnt/Vol20tb1/user_workspaces/hitesh/MEA_Bench_Reports"],
+              ["config","Its configuration file","/mnt/Vol20tb1/user_workspaces/hitesh/MEA_Bench_Reports/tower.env"],
+              ["python","Its Python (REPORT_PYTHON)","/mnt/Vol20tb1/user_workspaces/hitesh/mea-report-venv/bin/python"]].map(([k,l,ph])=>(
+              <div className="f" key={k}><label className="f-l" htmlFor={"fl-"+k}>{l}</label>
+                <input id={"fl-"+k} className="inp mono" value={flForm[k]||""} placeholder={ph}
+                       onChange={e=>setFlForm({...flForm,[k]:e.target.value})}/></div>))}
+            <button className="btn" onClick={saveFl}>Save first-look settings</button>
+            {fl?.reports_root&&<div className="hint" style={{marginTop:8}}>Reports are written to <span className="mono">{fl.reports_root}</span>.</div>}
+            {fl?.enabled&&fl.problems?.length>0&&<div style={{marginTop:8}}><Callout kind="amber" icon={<Alert s={17}/>}>{fl.problems.join(" ")}</Callout></div>}
+          </div>}
         </details>
       </div></div>
     </div>

@@ -45,6 +45,7 @@ import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Request
@@ -68,6 +69,7 @@ from watcher import (  # noqa: E402
 )
 import handoff  # noqa: E402
 import backfill  # noqa: E402
+import first_look  # noqa: E402
 from accounts import Accounts  # noqa: E402
 
 LOG = logging.getLogger("mea.api")
@@ -1662,6 +1664,7 @@ def _make_handoff(folders: Optional[list[str]] = None, label: str = "",
             try:
                 packages.append(_build_package(pdir, dates, req, label))
                 LOG.info("Report ready for %s: %s", pdir.name, packages[-1]["report"])
+                _first_look_after_export(pdir.name)
             except Exception as exc:  # noqa: BLE001
                 LOG.error("Report for %s failed: %s", pdir.name, exc)
                 errors.append(str(exc))
@@ -1879,6 +1882,124 @@ def api_maxwell_view(path: str):
 def api_handoff_status():
     with HANDOFF_LOCK:
         return dict(LAST_HANDOFF)
+
+
+# --------------------------------------------------------------------------- #
+# First-look report (BenShalomLab/MEA_Bench_Reports), see first_look.py
+# --------------------------------------------------------------------------- #
+_first_look: Optional[first_look.FirstLook] = None
+_first_look_lock = threading.Lock()
+
+
+def get_first_look() -> first_look.FirstLook:
+    global _first_look
+    with _first_look_lock:
+        if _first_look is None:
+            _first_look = first_look.FirstLook(WORK_DIR / "first_look", lambda: get_watcher().cfg)
+        return _first_look
+
+
+def _first_look_after_export(project: str) -> None:
+    """Queue the project's first-look report once its AI_HANDOFF export is written."""
+    if not get_watcher().cfg.first_look:
+        return
+    try:
+        get_first_look().request(project, "after the AI_HANDOFF export")
+    except Exception:  # noqa: BLE001 — the export itself has succeeded
+        LOG.exception("%s: could not queue the first-look report", project)
+
+
+def _first_look_page(project: str, report: str) -> str:
+    """The URL that opens a finished report, or "" if it is not under REPORTS_ROOT/PROJECT."""
+    root = first_look.reports_root(get_watcher().cfg)
+    try:
+        rel = Path(report).resolve().relative_to((root / project).resolve()) if root else None
+    except (OSError, ValueError):
+        rel = None
+    return f"/api/first-look/view/{project}/{rel.as_posix()}" if rel else ""
+
+
+@app.get("/api/first-look")
+def api_first_look():
+    cfg = get_watcher().cfg
+    projects = []
+    for name, e in sorted(get_first_look().snapshot().items()):
+        projects.append({"project": name, **e,
+                         "url": _first_look_page(name, e["report"]) if e.get("report") else ""})
+    root = first_look.reports_root(cfg)
+    return {"enabled": cfg.first_look, "dir": cfg.first_look_dir, "config": cfg.first_look_config,
+            "python": cfg.first_look_python, "reports_root": str(root) if root else "",
+            "problems": first_look.problems(cfg), "projects": projects}
+
+
+class FirstLookSettings(BaseModel):
+    enabled: bool = False
+    dir: str = ""
+    config: str = ""
+    python: str = ""
+
+
+@app.post("/api/first-look/settings")
+def api_first_look_settings(payload: FirstLookSettings, request: Request):
+    """Save where the report is and whether it runs. It is switched on only when
+    everything it needs is there. Allowed while analyses run: it is not theirs."""
+    watcher = get_watcher()
+    cfg = watcher.cfg
+    trial = SimpleNamespace(first_look=payload.enabled, first_look_dir=payload.dir.strip(),
+                            first_look_config=payload.config.strip(),
+                            first_look_python=payload.python.strip())
+    errs = first_look.problems(trial) if payload.enabled else []
+    if errs:
+        raise HTTPException(400, {"errors": errs})
+    root = first_look.reports_root(trial)
+    if payload.enabled and root and any(r and path_is_within(root, r) for r in
+                                        (cfg.output_dir, cfg.activity_out)):
+        raise HTTPException(400, {"errors": [f"REPORTS_ROOT {root} is inside the Bench results; "
+                                             "the report refuses that, so choose a folder outside."]})
+    for k in ("first_look", "first_look_dir", "first_look_config", "first_look_python"):
+        setattr(cfg, k, getattr(trial, k))
+    cfg.save(CONFIG_PATH)
+    _audit(request, "saved the first-look report settings",
+           f"{'on' if cfg.first_look else 'off'}" + (f" — {cfg.first_look_dir}" if cfg.first_look_dir else ""))
+    return api_first_look()
+
+
+class FirstLookRun(BaseModel):
+    project: str = ""
+
+
+@app.post("/api/first-look/run")
+def api_first_look_run(payload: FirstLookRun, request: Request):
+    """Build one project's report now, from its current exports."""
+    cfg = get_watcher().cfg
+    if not cfg.first_look:
+        raise HTTPException(409, "Switch on first-look reports first (Reports → Making reports).")
+    errs = first_look.problems(cfg)
+    if errs:
+        raise HTTPException(400, {"errors": errs})
+    if not first_look.valid_project(payload.project):
+        raise HTTPException(400, "Choose a project.")
+    if not (cfg.output_dir and (Path(cfg.output_dir) / payload.project).is_dir()):
+        raise HTTPException(404, f"{payload.project} has no results in {cfg.output_dir}.")
+    result = get_first_look().request(payload.project, "asked for on the Reports page")
+    _audit(request, "asked for the first-look report", payload.project)
+    return {"ok": True, "result": result}
+
+
+@app.get("/api/first-look/view/{project}/{rel:path}")
+def api_first_look_view(project: str, rel: str):
+    """Serve the report's files, only from under REPORTS_ROOT/<project>."""
+    root = first_look.reports_root(get_watcher().cfg)
+    if root is None or not first_look.valid_project(project):
+        raise HTTPException(404, "Report not found")
+    base = (root / project).resolve()
+    try:
+        p = (base / (rel or "report.html")).resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise HTTPException(404, "Report not found")
+    if not p.is_relative_to(base) or not p.is_file():
+        raise HTTPException(403, "Not a file of this project's first-look report")
+    return FileResponse(p)
 
 
 # --------------------------------------------------------------------------- #

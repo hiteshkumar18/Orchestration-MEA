@@ -406,6 +406,7 @@ orchestration/
   activity_scan.py   whole-array ActivityScan analysis
   activity_trends.py cross-session aggregation
   handoff.py         prepares the AI report handoff folder
+  first_look.py      builds MEA_Bench_Reports' first-look report after each handoff
   skills/skills.md   default skills file given to the AI with every handoff
   tabular.py         finds tables inside lab-notebook spreadsheets
   explore.py         those tables to figures and an HTML report
