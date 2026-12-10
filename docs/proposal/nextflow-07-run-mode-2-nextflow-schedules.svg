@@ -1,0 +1,44 @@
+<svg class="dg" viewBox="-16 -16 1152 332" width="1152" height="332" role="img" aria-label="Run mode 2: a Nextflow driver on the bench host sends every step to Slurm as its own job on different machines, which share one work folder; the bench sees only the driver." xmlns="http://www.w3.org/2000/svg"><defs><marker id="m2-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="m2-o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk-o"/></marker><marker id="m2-t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk-t"/></marker><marker id="m2-w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk-w"/></marker></defs><style>svg.dg { font-family: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif; }
+.dg .b { fill: #FFFFFF; stroke: #8C9993; stroke-width: 1.2; }
+.dg .b.ours { fill: #E1F0EC; stroke: #0C7366; }
+.dg .b.theirs { fill: #FAEBD7; stroke: #A9570B; }
+.dg .b.shared { fill: #FFFFFF; stroke: #8C9993; }
+.dg .b.new { stroke-dasharray: 5 3; stroke-width: 1.5; }
+.dg .b.ghost { fill: none; stroke: #8C9993; stroke-dasharray: 2 3; }
+.dg .g { fill: #EDF2EF; stroke: #C7D1CC; }
+.dg .gl { font: 600 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: .06em; fill: #56645E; }
+.dg .tt { font-size: 12.5px; font-weight: 600; fill: #16201C; }
+.dg .ts { font-size: 11px; fill: #56645E; }
+.dg .ch { font: 600 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: .05em; fill: #56645E; }
+.dg .cmp { font: 500 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; fill: #16201C; }
+.dg .cmp-t { font: 600 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; fill: #A9570B; }
+.dg .lane-o { font: 700 14px "Archivo", "Helvetica Neue", Arial, sans-serif; fill: #0C7366; }
+.dg .lane-t { font: 700 14px "Archivo", "Helvetica Neue", Arial, sans-serif; fill: #A9570B; }
+.dg .band-o { fill: #E1F0EC; fill-opacity: .5; stroke: #0C7366; stroke-opacity: .35; }
+.dg .band-t { fill: #FAEBD7; fill-opacity: .5; stroke: #A9570B; stroke-opacity: .35; }
+.dg .bl-o { font: 600 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: .05em; fill: #0C7366; }
+.dg .bl-t { font: 600 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: .05em; fill: #A9570B; }
+.dg .tag-t { font: 600 9px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: .06em; fill: #A9570B; }
+.dg .tag-o { font: 600 9px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: .06em; fill: #0C7366; }
+.dg .ar { fill: none; stroke: #66746E; stroke-width: 1.5; }
+.dg .ar.o { stroke: #0C7366; }
+.dg .ar.t { stroke: #A9570B; }
+.dg .ar.w { stroke: #B3261E; stroke-dasharray: 4 3; }
+.dg .ar.dim { stroke: #8C9993; stroke-dasharray: 3 3; }
+.dg .ar.dash { stroke-dasharray: 5 4; }
+.dg .mk { fill: #66746E; }
+.dg .mk-o { fill: #0C7366; }
+.dg .mk-t { fill: #A9570B; }
+.dg .mk-w { fill: #B3261E; }
+.dg .lbg { fill: #FFFFFF; }
+.dg .al { font: 500 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; fill: #56645E; }
+.dg .pick { fill: #16201C; }
+.dg .pick-t { font-size: 12.5px; font-weight: 600; fill: #F3F6F4; }
+.dg .seg { fill: none; stroke: #F3F6F4; stroke-opacity: .6; }
+.dg .seg.on { fill: #F3F6F4; stroke: #F3F6F4; stroke-opacity: 1; }
+.dg .seg-t { font: 500 10.5px "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; fill: #F3F6F4; }
+.dg .seg-t.on { fill: #16201C; }
+.dg .wc { fill: #B3261E; }
+.dg .wx { font: 700 10px "IBM Plex Sans", "Segoe UI", system-ui, sans-serif; fill: #FFFFFF; }
+.dg .wt { font-size: 11.5px; font-weight: 600; fill: #B3261E; }
+</style><rect x="-16" y="-16" width="1152" height="332" fill="#FFFFFF"/><rect x="20" y="110" width="150" height="76" rx="6" class="b ours"/><text x="95" y="138.25" text-anchor="middle" class="tt">Bench</text><text x="95" y="153.25" text-anchor="middle" class="ts">starts the driver</text><text x="95" y="166.75" text-anchor="middle" class="ts">sees 1 job only</text><rect x="210" y="110" width="160" height="76" rx="6" class="b theirs new"/><text x="290" y="138.25" text-anchor="middle" class="tt">Nextflow driver</text><text x="290" y="153.25" text-anchor="middle" class="ts">on the bench host</text><text x="290" y="166.75" text-anchor="middle" class="ts">sends every step</text><text x="364" y="122" text-anchor="end" class="tag-t">NEW</text><rect x="410" y="118" width="150" height="60" rx="6" class="b shared"/><text x="485" y="145" text-anchor="middle" class="tt">Slurm</text><text x="485" y="160" text-anchor="middle" class="ts">needs plain sbatch</text><circle cx="420" cy="202" r="7" class="wc"/><text x="420" y="206" text-anchor="middle" class="wx">!</text><text x="433" y="206" text-anchor="start" class="wt">we only have</text><text x="433" y="221" text-anchor="start" class="wt">mea-slurm-client</text><rect x="620" y="30" width="200" height="58" rx="6" class="b shared"/><text x="720" y="56" text-anchor="middle" class="tt">BenShalomLabServer</text><text x="720" y="71" text-anchor="middle" class="ts">convert, filter</text><rect x="620" y="118" width="200" height="58" rx="6" class="b shared"/><text x="720" y="144" text-anchor="middle" class="tt">labtower2</text><text x="720" y="159" text-anchor="middle" class="ts">curate, report</text><rect x="620" y="206" width="200" height="58" rx="6" class="b shared"/><text x="720" y="232" text-anchor="middle" class="tt">labtower1 · GPU</text><text x="720" y="247" text-anchor="middle" class="ts">Kilosort4</text><path d="M170,148 L210,148" class="ar " marker-end="url(#m2-a)"/><path d="M370,148 L410,148" class="ar t" marker-end="url(#m2-t)"/><path d="M560,148 L590,148 L590,59 L620,59" class="ar t" marker-end="url(#m2-t)"/><path d="M560,148 L620,147" class="ar t" marker-end="url(#m2-t)"/><path d="M560,148 L590,148 L590,235 L620,235" class="ar t" marker-end="url(#m2-t)"/><rect x="541.9" y="95" width="96.2" height="14" rx="3" class="lbg"/><text x="590" y="105" text-anchor="middle" class="al">a job per step</text><path d="M820,59 L845,59" class="ar dim"/><path d="M820,147 L845,147" class="ar dim"/><path d="M820,235 L845,235" class="ar dim"/><path d="M845,59 L845,235" class="ar dim"/><path d="M845,80 L870,80" class="ar dim" marker-end="url(#m2-a)" marker-start="url(#m2-a)"/><rect x="870" y="40" width="230" height="80" rx="6" class="b shared new"/><text x="985" y="70.25" text-anchor="middle" class="tt">Shared work folder</text><text x="985" y="85.25" text-anchor="middle" class="ts">every machine must see it</text><text x="985" y="98.75" text-anchor="middle" class="ts">not set up today</text><text x="1094" y="52" text-anchor="end" class="tag-t">NEW</text><rect x="870" y="190" width="230" height="64" rx="6" class="b theirs"/><text x="985" y="219" text-anchor="middle" class="tt">Results disk</text><text x="985" y="234" text-anchor="middle" class="ts">MEA_Analysis_nextflow/</text><path d="M985,120 L985,190" class="ar t" marker-end="url(#m2-t)"/><rect x="962.1" y="148" width="45.8" height="14" rx="3" class="lbg"/><text x="985" y="158" text-anchor="middle" class="al">copies</text><circle cx="28" cy="284" r="7" class="wc"/><text x="28" y="288" text-anchor="middle" class="wx">!</text><text x="41" y="288" text-anchor="start" class="wt">The bench&#x27;s slots and people-first rule can&#x27;t see these step jobs.</text></svg>
