@@ -1617,6 +1617,44 @@ function AddRecordings({
     s: 12
   }), " Analyse ", chosen.length, " date", chosen.length === 1 ? "" : "s")));
 }
+function FirstLookLine({
+  r,
+  enabled,
+  onBuild
+}) {
+  const st = r?.state,
+    busy = st === "queued" || st === "running";
+  const what = !r ? "Not built yet. It is built after the next export." : st === "running" ? `Building, started ${ago(r.started)}` : st === "queued" ? "Waiting in line" : st === "done" ? `Built ${ago(r.finished)}${r.seconds != null ? ` in ${dur(r.seconds)}` : ""}` : st === "off" ? "Not built: first-look reports were switched off" : r.error || "Not built";
+  return React.createElement("div", {
+    className: "line"
+  }, React.createElement("div", null, React.createElement("div", {
+    className: "d-big name"
+  }, "First look"), React.createElement("div", {
+    className: "d-code"
+  }, "whole project \xB7 every date")), React.createElement("div", {
+    className: "hint",
+    style: st === "failed" ? {
+      color: "var(--red)"
+    } : null
+  }, busy && React.createElement("span", {
+    className: "spin"
+  }), " ", what), React.createElement("div", {
+    className: "acts"
+  }, r?.url && React.createElement("a", {
+    className: "btn ink sm",
+    target: "_blank",
+    rel: "noopener",
+    href: r.url
+  }, React.createElement(Ext, {
+    s: 14
+  }), " Open report"), enabled && React.createElement("button", {
+    className: "btn sm",
+    disabled: busy,
+    onClick: onBuild
+  }, React.createElement(Play, {
+    s: 11
+  }), " ", st === "done" ? "Rebuild" : "Build now")));
+}
 function AiReport({
   cfg,
   reports,
@@ -1642,6 +1680,62 @@ function AiReport({
       clearTimeout(t);
     };
   }, [busy]);
+  const [fl, setFl] = useState(null);
+  const [flForm, setFlForm] = useState(null);
+  const loadFl = () => api("/api/first-look").then(d => {
+    setFl(d);
+    setFlForm(f => f || {
+      enabled: d.enabled,
+      dir: d.dir,
+      config: d.config,
+      python: d.python
+    });
+    return d;
+  }).catch(() => null);
+  useEffect(() => {
+    let t = null,
+      stop = false;
+    const poll = () => loadFl().then(d => {
+      if (stop) return;
+      const busy = (d?.projects || []).some(x => x.state === "queued" || x.state === "running");
+      t = setTimeout(poll, busy ? 4000 : 30000);
+    });
+    poll();
+    return () => {
+      stop = true;
+      clearTimeout(t);
+    };
+  }, []);
+  const flBy = {};
+  (fl?.projects || []).forEach(x => {
+    flBy[x.project] = x;
+  });
+  const buildFl = async p => {
+    try {
+      await api("/api/first-look/run", {
+        method: "POST",
+        body: JSON.stringify({
+          project: p
+        })
+      });
+      loadFl();
+      toast("First-look report", `${prettyProject(p) || p} is in line. It takes about 10 minutes.`);
+    } catch (e) {
+      toast("Could not start it", e.message, "error");
+    }
+  };
+  const saveFl = async () => {
+    try {
+      const d = await api("/api/first-look/settings", {
+        method: "POST",
+        body: JSON.stringify(flForm)
+      });
+      setFl(d);
+      toast("Saved", d.enabled ? "The first-look report is built after each export." : "First-look reports are off.");
+    } catch (e) {
+      toast("Not saved", e.message, "error");
+    }
+  };
   const save = async (a = auto) => {
     try {
       await api("/api/requirements", {
@@ -1734,6 +1828,10 @@ function AiReport({
     }, React.createElement(Ext, {
       s: 14
     }), " Open report")));
+  }), (fl?.enabled || flBy[p]) && React.createElement(FirstLookLine, {
+    r: flBy[p],
+    enabled: fl?.enabled,
+    onBuild: () => buildFl(p)
   })))), React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
@@ -1832,7 +1930,56 @@ function AiReport({
     icon: React.createElement(Alert, {
       s: 17
     })
-  }, last.error)))))));
+  }, last.error)), flForm && React.createElement("div", {
+    style: {
+      marginTop: 18,
+      paddingTop: 14,
+      borderTop: "1px solid var(--line)"
+    }
+  }, React.createElement(Switch, {
+    id: "fl-on",
+    checked: !!flForm.enabled,
+    onChange: v => setFlForm({
+      ...flForm,
+      enabled: v
+    }),
+    label: "Build the first-look report after each export",
+    hint: "The lab\u2019s report for a whole project (MEA_Bench_Reports), built on this computer one project at a time, about 10 minutes each. It reads the exports and the raw data, and writes only to its own reports folder."
+  }), [["dir", "MEA_Bench_Reports folder (holds run.sh)", "/mnt/Vol20tb1/user_workspaces/hitesh/MEA_Bench_Reports"], ["config", "Its configuration file", "/mnt/Vol20tb1/user_workspaces/hitesh/MEA_Bench_Reports/tower.env"], ["python", "Its Python (REPORT_PYTHON)", "/mnt/Vol20tb1/user_workspaces/hitesh/mea-report-venv/bin/python"]].map(([k, l, ph]) => React.createElement("div", {
+    className: "f",
+    key: k
+  }, React.createElement("label", {
+    className: "f-l",
+    htmlFor: "fl-" + k
+  }, l), React.createElement("input", {
+    id: "fl-" + k,
+    className: "inp mono",
+    value: flForm[k] || "",
+    placeholder: ph,
+    onChange: e => setFlForm({
+      ...flForm,
+      [k]: e.target.value
+    })
+  }))), React.createElement("button", {
+    className: "btn",
+    onClick: saveFl
+  }, "Save first-look settings"), fl?.reports_root && React.createElement("div", {
+    className: "hint",
+    style: {
+      marginTop: 8
+    }
+  }, "Reports are written to ", React.createElement("span", {
+    className: "mono"
+  }, fl.reports_root), "."), fl?.enabled && fl.problems?.length > 0 && React.createElement("div", {
+    style: {
+      marginTop: 8
+    }
+  }, React.createElement(Callout, {
+    kind: "amber",
+    icon: React.createElement(Alert, {
+      s: 17
+    })
+  }, fl.problems.join(" ")))))))));
 }
 const projCounts = c => {
   c = c || {};

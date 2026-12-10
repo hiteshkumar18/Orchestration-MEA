@@ -305,6 +305,16 @@ class JobConfig:
     # Prepare a handoff automatically when a queued batch finishes.
     auto_handoff: bool = True
 
+    # --- First-look report --------------------------------------------------
+    # The lab's report for a whole project (BenShalomLab/MEA_Bench_Reports),
+    # built on this machine after each AI_HANDOFF export with
+    # `bash run.sh all PROJECT --config <first_look_config>`. See first_look.py.
+    # Off until the report is set up here.
+    first_look: bool = False
+    first_look_dir: str = ""      # the MEA_Bench_Reports checkout, which holds run.sh
+    first_look_config: str = ""   # its configuration file (tower.env)
+    first_look_python: str = ""   # REPORT_PYTHON, the report's own environment
+
     # --- NWB ----------------------------------------------------------------
     # Convert each Network recording to NWB (one file per well) under
     # <output>/<project>/NWB/<project>/<date>/..., then analyse from the NWB

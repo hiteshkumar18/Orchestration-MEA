@@ -518,6 +518,25 @@ folders. It never changes your data, and every number it gives you comes from
 the report's tables. Without spike sorting, a "unit" is an **electrode
 channel**, not a neuron.
 
+**The first-look report (whole project).** Once it is set up, the bench also
+builds the lab's first-look report (BenShalomLab/MEA_Bench_Reports) for the whole
+project every time a date's report is made: plate and well identity, QC, activity
+development, electrode maps, six Network metrics and example rasters, with a
+backup site of every plate and run. It takes about 10 minutes and is built one
+project at a time on the analysis computer. In the **AI report** tab each project
+has a **First look** line with **Open report** and **Rebuild**; if a build fails,
+the line says why. The report writes only to its own folder (`REPORTS_ROOT`), never
+to the results or the NAS.
+
+The conditions, DIVs and example wells in it are a draft until the analysis
+owner confirms the design (`status: owner-confirmed` in
+`REPORTS_ROOT/PROJECT.inputs/design.json`); until then the report says
+"Reference preview".
+
+To set it up (once per computer), see `docs/BENCH_HOOK.md` in MEA_Bench_Reports,
+then in **AI report → Making reports** give the MEA_Bench_Reports folder, its
+configuration file and its Python, and switch it on. It is off until then.
+
 ---
 
 ## Part 7 — Everyday tasks

@@ -1,0 +1,219 @@
+"""
+First-look report: the lab's report for a whole project, built after each AI_HANDOFF export.
+
+The report lives in BenShalomLab/MEA_Bench_Reports. The bench only starts it, on
+this machine, one project at a time:
+
+    cd <first_look_dir>
+    REPORT_PYTHON=<first_look_python> MPLCONFIGDIR=... \
+        bash run.sh all PROJECT --config <first_look_config>
+
+Exit 0: built, and the last line on stdout is the path to report.html. Exit 2: a
+configuration or input problem, with the reason on stderr. A rerun rebuilds the
+report from the current exports, so a project asked for again while it is being
+built is built once more when it finishes.
+
+What the bench knows about each project is kept in <work>/first_look/state.json.
+A request that was waiting or being built when the bench stopped is asked for
+again when it starts, since a rerun is safe.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+LOG = logging.getLogger("mea.first_look")
+
+EXIT_INPUT_PROBLEM = 2
+TIMEOUT_SECONDS = 2 * 3600
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def config_value(path: str, key: str) -> str:
+    """KEY=VALUE from the report's configuration file; "" if it is not set."""
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        name, sep, value = line.strip().partition("=")
+        if sep and name.strip() == key and not name.lstrip().startswith("#"):
+            return value.strip().strip("'\"")
+    return ""
+
+
+def reports_root(cfg: Any) -> Optional[Path]:
+    """REPORTS_ROOT from the configuration file: where the reports are written.
+    As in the report, a relative path is relative to the configuration file."""
+    root = config_value(cfg.first_look_config, "REPORTS_ROOT") if cfg.first_look_config else ""
+    if not root:
+        return None
+    path = Path(root).expanduser()
+    return path if path.is_absolute() else Path(cfg.first_look_config).resolve().parent / path
+
+
+def problems(cfg: Any) -> list[str]:
+    """What building the report on this machine still needs."""
+    errs = []
+    folder = Path(cfg.first_look_dir) if cfg.first_look_dir else None
+    if folder is None or not (folder / "run.sh").is_file():
+        errs.append("Give the MEA_Bench_Reports folder: the one that holds run.sh.")
+    if not cfg.first_look_config or not Path(cfg.first_look_config).is_file():
+        errs.append("Give the report's configuration file (tower.env).")
+    elif reports_root(cfg) is None:
+        errs.append(f"{cfg.first_look_config} does not set REPORTS_ROOT.")
+    if cfg.first_look_python and not os.access(cfg.first_look_python, os.X_OK):
+        errs.append(f"The report's Python {cfg.first_look_python} does not exist here.")
+    return errs
+
+
+def valid_project(name: str) -> bool:
+    """A project is a folder name: never a path."""
+    return bool(name) and name not in (".", "..") and "/" not in name and "\x00" not in name
+
+
+class FirstLook:
+    """The bench's queue of first-look reports: one is built at a time."""
+
+    def __init__(self, folder: Path, get_cfg: Callable[[], Any]):
+        self.folder = Path(folder)
+        self.logs = self.folder / "logs"
+        self._state_path = self.folder / "state.json"
+        self._get_cfg = get_cfg
+        self._lock = threading.Lock()
+        self._thread: Optional[threading.Thread] = None
+        self._queue: list[str] = []
+        try:
+            self._projects: dict[str, dict] = json.loads(self._state_path.read_text())
+        except (OSError, ValueError):
+            self._projects = {}
+        for name, e in sorted(self._projects.items(), key=lambda kv: kv[1].get("requested", "")):
+            if e.get("state") in ("queued", "running"):
+                e.update(state="queued", why="asked for again: the bench restarted before it was built")
+                self._queue.append(name)
+        if self._queue:
+            self._save()
+            if get_cfg().first_look:
+                self._start()
+
+    # -------------------------------------------------------------- public
+    def request(self, project: str, why: str) -> str:
+        """Build PROJECT's report. "queued", or "again" if it is being built now."""
+        if not valid_project(project):
+            raise ValueError(f"Not a project name: {project!r}")
+        with self._lock:
+            e = self._projects.setdefault(project, {})
+            if e.get("state") == "running":
+                e["again"] = True
+                result = "again"
+            else:
+                if project not in self._queue:
+                    self._queue.append(project)
+                e.update(state="queued", requested=_now(), why=why)
+                result = "queued"
+            self._save()
+        self._start()
+        return result
+
+    def snapshot(self) -> dict[str, dict]:
+        with self._lock:
+            return {name: dict(e) for name, e in self._projects.items()}
+
+    def log_path(self, project: str) -> Path:
+        return self.logs / f"{project}.log"
+
+    # ------------------------------------------------------------- the queue
+    def _save(self) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        tmp = self._state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._projects, indent=2))
+        tmp.replace(self._state_path)
+
+    def _start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._thread = threading.Thread(target=self._work, name="mea-first-look", daemon=True)
+            self._thread.start()
+
+    def _work(self) -> None:
+        while True:
+            with self._lock:
+                if not self._queue:
+                    self._thread = None
+                    return
+                project = self._queue.pop(0)
+                e = self._projects[project]
+                e.update(state="running", started=_now(), again=False)
+                for k in ("error", "exit", "seconds"):
+                    e.pop(k, None)
+                self._save()
+            LOG.info("First-look report for %s: building", project)
+            try:
+                result = self._build(project)
+            except Exception as exc:  # noqa: BLE001 — the queue must go on
+                LOG.exception("First-look report for %s", project)
+                result = {"state": "failed", "error": f"The bench could not start it: {exc}"}
+            with self._lock:
+                e = self._projects[project]
+                again = e.pop("again", False)
+                e.update(result, finished=_now())
+                if again and project not in self._queue:
+                    e.update(state="queued", why="asked for again while it was being built")
+                    self._queue.append(project)
+                self._save()
+            LOG.info("First-look report for %s: %s%s", project, result["state"],
+                     f" — {result['error']}" if result.get("error") else "")
+
+    def _build(self, project: str) -> dict:
+        cfg = self._get_cfg()
+        if not cfg.first_look:
+            return {"state": "off", "error": "First-look reports were switched off before it started."}
+        errs = problems(cfg)
+        if errs:
+            return {"state": "failed", "error": " ".join(errs)}
+        self.logs.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ, MPLCONFIGDIR=str(self.folder / "mpl"))
+        if cfg.first_look_python:
+            env["REPORT_PYTHON"] = cfg.first_look_python
+        cmd = ["bash", "run.sh", "all", project, "--config", cfg.first_look_config]
+        t0 = time.time()
+        try:
+            r = subprocess.run(cmd, cwd=cfg.first_look_dir, env=env, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired as exc:
+            self._write_log(project, cmd, cfg.first_look_dir, exc.stdout, exc.stderr, "stopped")
+            return {"state": "failed", "error": f"Stopped after {TIMEOUT_SECONDS // 3600} hours."}
+        seconds = round(time.time() - t0)
+        self._write_log(project, cmd, cfg.first_look_dir, r.stdout, r.stderr, r.returncode)
+        if r.returncode == 0:
+            lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+            report = lines[-1] if lines else ""
+            if report.startswith("/") and Path(report).is_file():
+                return {"state": "done", "report": report, "exit": 0, "seconds": seconds}
+            return {"state": "failed", "exit": 0, "seconds": seconds,
+                    "error": "It finished but did not end with the path to report.html."}
+        tail = [ln.strip() for ln in (r.stderr or r.stdout).splitlines() if ln.strip()][-3:]
+        why = " / ".join(tail) or "no message"
+        if r.returncode == EXIT_INPUT_PROBLEM:
+            return {"state": "failed", "exit": 2, "seconds": seconds,
+                    "error": f"Configuration or input problem: {why}"}
+        return {"state": "failed", "exit": r.returncode, "seconds": seconds,
+                "error": f"Stopped with exit code {r.returncode}: {why}"}
+
+    def _write_log(self, project, cmd, cwd, out, err, code) -> None:
+        def text(s):
+            return s.decode(errors="replace") if isinstance(s, bytes) else (s or "")
+        self.log_path(project).write_text(
+            f"$ cd {cwd} && {' '.join(cmd)}\n\n--- stdout\n{text(out)}\n--- stderr\n{text(err)}\n"
+            f"--- exit {code} at {_now()}\n")
