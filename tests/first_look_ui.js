@@ -1,5 +1,7 @@
 // AI report tab: each project's first-look report (built after every export)
-// with Open and Rebuild, the reason when it failed, and its settings.
+// with Open and Rebuild, the reason when it failed, and its settings. Elsewhere
+// (Progress, Master Sheet): a First look button beside every basic Report button,
+// once that project's first-look report is built.
 //
 //   node first_look_ui.js
 
@@ -12,8 +14,8 @@ const REPORTS=[{project:P,label:'240909',path:'/out/'+P+'/AI_HANDOFF/x_240909/re
 const SETTINGS={dir:'/w/MEA_Bench_Reports',config:'/w/MEA_Bench_Reports/config.env',python:'/w/mea-report-venv/bin/python',
                 reports_root:'/mnt/Vol20tb2/mea_reports',problems:[]};
 
-function page(firstLook){
-  const dom=new JSDOM('<!DOCTYPE html><div id="root"></div>',{runScripts:'dangerously',pretendToBeVisual:true,url:'http://localhost:8000/#reports'});
+function page(firstLook,hash='reports',extra={}){
+  const dom=new JSDOM('<!DOCTYPE html><div id="root"></div>',{runScripts:'dangerously',pretendToBeVisual:true,url:'http://localhost:8000/#'+hash});
   const w=dom.window;
   global.window=w; global.document=w.document; global.navigator=w.navigator;
   global.HTMLElement=w.HTMLElement; global.Element=w.Element;
@@ -29,6 +31,7 @@ function page(firstLook){
    '/api/system':{ready:false},'/api/history':{total:0,runs:[],projects:[]},'/api/reports':{reports:REPORTS},'/api/logs':{lines:[]},
    '/api/audit':{entries:[]},'/api/me':{user:{id:1,name:'Test Person',email:'test@lab.org'}},
    '/api/first-look':firstLook,'/api/first-look/settings':firstLook,
+   ...extra,
   };
   w.fetch=(u,opt)=>{const p=String(u).split('?')[0];
     if(opt&&opt.method==='POST') posts.push({p,body:JSON.parse(opt.body||'{}')});
@@ -80,6 +83,30 @@ const check=(ok,what)=>{console.log((ok?'  ok   ':'  FAIL ')+what); if(!ok) fail
   check(!/Give the MEA_Bench_Reports folder/.test(off.txt()), 'off: no complaint about missing settings');
   check(!!off.w.document.getElementById('fl-on'), 'off: the switch is there to turn it on');
   check(off.errors.length===0, 'no page errors');
+
+  // Progress and the Master Sheet: First look beside Report, for P only (Q has none built).
+  const NAS='/nas/raw_data/rbs_maxtwo_desktop/hd';
+  const built={enabled:true,...SETTINGS,projects:[{project:P,state:'done',url:'/api/first-look/view/'+P+'/report.html'},
+                                                  {project:Q,state:'failed',error:'x'}]};
+  const firstLooks=d=>[...d.w.document.querySelectorAll('a')].filter(a=>/First look/.test(a.textContent));
+  const run=(proj,date)=>({path:`${NAS}/${proj}/${proj}/${date}::network`,folder:`${NAS}/${proj}/${proj}/${date}`,run:date,
+                           job:'network',status:'done',duration_s:600});
+  const prog=page(built,'progress',{'/api/status':{running:false,runs:[run(P,'240909'),run(Q,'260929')],counts:{},events:[],
+    candidates:[],scanning:false,resumable:0,projects:[],output_dir:'/out',enabled_jobs:['network'],limits:{network:1},active_jobs:{}}});
+  await wait(1500);
+  check(firstLooks(prog).length===1&&firstLooks(prog)[0].getAttribute('href')==='/api/first-look/view/'+P+'/report.html',
+        'Progress: First look beside the Report of a date of P, not of Q');
+  check(prog.errors.length===0, 'no page errors');
+
+  const done=(proj,date)=>({path:`${NAS}/${proj}/${proj}/${date}`,project:proj,date,state:'done',finished:new Date().toISOString()});
+  const old=page(built,'old',{'/api/backfill':{enabled:true,status:'ready',paused_by:null,reading:false,sheet:'/x.xlsx',
+      counts:{done:2},total:2,running:[],next:[],failed:[],rows_without_dates:[],first:[],skip:[]},
+    '/api/backfill/dates':{total:2,dates:[done(P,'240909'),done(Q,'260929')]},'/api/backfill/projects':{projects:[]}});
+  await wait(1500);
+  const rows=[...old.w.document.querySelectorAll('tr')].filter(r=>/240909|260929|Sep|2024|2026/.test(r.textContent)&&r.querySelector('a'));
+  check(rows.some(r=>/First look/.test(r.textContent)&&/Report/.test(r.textContent)), 'Master Sheet: a done date of P has both Report and First look');
+  check(rows.filter(r=>/First look/.test(r.textContent)).every(r=>r.querySelector('a[href*="'+P+'"]')), 'Master Sheet: First look only for P');
+  check(old.errors.length===0, 'no page errors');
 
   console.log(fails.length?`\n${fails.length} failed`:'\nall passed');
   process.exit(fails.length?1:0);
