@@ -72,6 +72,13 @@ class ActivityOnlyReportTest(unittest.TestCase):
         self.assertTrue((Path(res["report"]).parent / "tables" / "activity_qc.csv").is_file())
 
 
+    def test_a_failed_report_leaves_no_export_behind(self):
+        # The build step cannot run: its folder would be the date's newest export, empty.
+        r = self.run_report("--project-dir", str(self.project), "--dates", "260821", "--python", "/bin/false")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED 260821", r.stdout)
+        self.assertEqual(list((self.project / "AI_HANDOFF").glob("*_260821")), [])
+
     @unittest.skipUnless(Path(REPORT_PY).exists(), "needs MEA-Analysis's Python for the report")
     def test_a_blank_plating_date_does_not_stop_the_report(self):
         # Older recordings leave the plating date blank; the report was not built at all.

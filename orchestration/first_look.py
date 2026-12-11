@@ -13,6 +13,13 @@ configuration or input problem, with the reason on stderr. A rerun rebuilds the
 report from the current exports, so a project asked for again while it is being
 built is built once more when it finishes.
 
+The report finds a project's raw data (its MaxLab run tags) under RAW_DATA_ROOT as
+<root>/<disk>/<project>/<project>. Projects stored elsewhere, on two disks, or analysed
+from more than one folder do not fit that, so the bench gives each build its own root:
+<work>/first_look/raw/<project>/<project>/<project>/<date>, one link per finished date
+to the folder the bench analysed (the newest analysis of that date). The report reads
+through the links; nothing under them is ever written.
+
 What the bench knows about each project is kept in <work>/first_look/state.json.
 A request that was waiting or being built when the bench stopped is asked for
 again when it starts, since a rerun is safe.
@@ -85,8 +92,10 @@ def valid_project(name: str) -> bool:
 class FirstLook:
     """The bench's queue of first-look reports: one is built at a time."""
 
-    def __init__(self, folder: Path, get_cfg: Callable[[], Any]):
+    def __init__(self, folder: Path, get_cfg: Callable[[], Any],
+                 analysed: Optional[Callable[[str], dict[str, str]]] = None):
         self.folder = Path(folder)
+        self._analysed = analysed   # project -> {date: input folder the bench analysed}
         self.logs = self.folder / "logs"
         self._state_path = self.folder / "state.json"
         self._get_cfg = get_cfg
@@ -186,6 +195,9 @@ class FirstLook:
         env = dict(os.environ, MPLCONFIGDIR=str(self.folder / "mpl"))
         if cfg.first_look_python:
             env["REPORT_PYTHON"] = cfg.first_look_python
+        root = self.raw_root(project)
+        if root is not None:
+            env["RAW_DATA_ROOT"] = str(root)
         cmd = ["bash", "run.sh", "all", project, "--config", cfg.first_look_config]
         t0 = time.time()
         try:
@@ -210,6 +222,22 @@ class FirstLook:
                     "error": f"Configuration or input problem: {why}"}
         return {"state": "failed", "exit": r.returncode, "seconds": seconds,
                 "error": f"Stopped with exit code {r.returncode}: {why}"}
+
+    def raw_root(self, project: str) -> Optional[Path]:
+        """This project's own RAW_DATA_ROOT: links to the date folders the bench analysed.
+        None when the bench knows none, and the configuration file's root is used."""
+        dates = self._analysed(project) if self._analysed else {}
+        if not dates:
+            return None
+        root = self.folder / "raw" / project
+        links = root / project / project
+        links.mkdir(parents=True, exist_ok=True)
+        for old in links.iterdir():
+            if old.is_symlink():
+                old.unlink()   # the link only, never what it points to
+        for date, folder in sorted(dates.items()):
+            (links / date).symlink_to(folder)
+        return root
 
     def _write_log(self, project, cmd, cwd, out, err, code) -> None:
         def text(s):

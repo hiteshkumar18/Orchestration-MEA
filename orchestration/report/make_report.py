@@ -342,6 +342,10 @@ def main() -> None:
         ok, msg = build(hdir / "MANIFEST.json", report, a.python)
         built[dates[0]] = ok
         print(("built " if ok else "FAILED ") + f"{dates[0]}: {msg}")
+        if not ok and not a.out:
+            # Made by this run and holding no report: left behind, it looked like the date's
+            # newest export (empty), and every retry added another.
+            shutil.rmtree(hdir)
     else:
         for d in dates:
             out = report / "dates" / d

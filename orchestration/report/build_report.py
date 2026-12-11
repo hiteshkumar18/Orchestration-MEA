@@ -282,6 +282,13 @@ for w in sorted(MANIFEST["network_wells"], key=lambda x: (x["chip_id"], x["well"
         continue
     res = json.loads(src("network", o / "network_results.json").read_text())
     us = pd.read_csv(src("network", o / "unit_stats.csv"))
+    # A well with too few spikes for the burst measures has only unit_id and
+    # mean_firing_rate_hz (KCNT1_T6 240628 M08026 well001): they were not made.
+    for col in ("cv_isi", "cv2", "lv", "bimodality_coefficient"):
+        if col not in us:
+            us[col] = np.nan
+    if "is_bursty" not in us:
+        us["is_bursty"] = False
     st = np.load(src("network", o / "spike_times.npy"), allow_pickle=True).item()
     pinfo = json.loads(src("network", o / "processing_info.json").read_text())
     npz = np.load(src("network", o / "network_plot_data.npz"))
