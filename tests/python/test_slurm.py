@@ -7,6 +7,7 @@ results in, the pipeline (a stand-in) in its own process group, copying the
 results out and checking them, deleting scratch, following the job, cancel,
 and picking jobs up again after a restart.
 """
+import contextlib
 import json
 import os
 import shutil
@@ -16,6 +17,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _path  # noqa: F401
 import slurm_backend
@@ -234,6 +236,58 @@ class ClusterRunTest(Base):
         snap = w.snapshot()
         self.assertEqual((snap["executor"], snap["limits"][JOB_NETWORK]), ("slurm", 2))
 
+    def test_only_this_projects_results_go_with_the_job(self):
+        # Dates repeat across projects. Another project's results for the
+        # same date went with the job and were copied back over theirs at the
+        # end, undoing what that project's own job had written meanwhile.
+        a = self.project("A", ["260901"]) / "260901"
+        self.project("B", ["260901"])
+        theirs = self.out / "B" / "260901" / "M07037" / "well001" / "spike_times.npy"
+        theirs.parent.mkdir(parents=True)
+        theirs.write_text("B before")
+        mine = self.out / "A" / "260901"
+        mine.mkdir(parents=True)
+        (self.repo / "seconds" / "260901").write_text("3")
+        w = self.make()
+        self.assertEqual(w._output_roots_for(a), [mine])
+        w.dispatch(a, JOB_NETWORK)
+        self.assertTrue(self.wait_for(lambda: self.st(w, a).get("status") == "running"
+                                      and self.st(w, a).get("slurm_job_id"), 30), self.st(w, a))
+        theirs.write_text("B rewritten by its own job")
+        self.assertTrue(self.wait_for(lambda: self.st(w, a).get("status") == "done", 60), self.st(w, a))
+        self.assertTrue((mine / "M07037" / "well000" / "spike_times.npy").exists())
+        self.assertEqual(theirs.read_text(), "B rewritten by its own job")
+
+    def test_a_file_rewritten_here_during_the_job_is_kept(self):
+        # A project with its recordings on two disks runs each date twice, into
+        # the same folder. Each job takes the earlier results along and copies
+        # them back; the one ending last put back what the other had rewritten.
+        a = self.project("A", ["260901"]) / "260901"
+        earlier = self.out / "A" / "260901" / "M07037" / "well001" / "spike_times.npy"
+        earlier.parent.mkdir(parents=True)
+        earlier.write_text("finished before")
+        os.utime(earlier, (time.time() - 3600,) * 2)
+        (self.repo / "seconds" / "260901").write_text("3")
+        w = self.make()
+        w.dispatch(a, JOB_NETWORK)
+        self.assertTrue(self.wait_for(lambda: self.st(w, a).get("status") == "running"
+                                      and self.st(w, a).get("slurm_job_id"), 30), self.st(w, a))
+        earlier.write_text("rewritten by the other disk's run")
+        self.assertTrue(self.wait_for(lambda: self.st(w, a).get("status") in ("done", "failed"), 60))
+        self.assertEqual(self.st(w, a).get("status"), "done", self.st(w, a))
+        self.assertEqual(earlier.read_text(), "rewritten by the other disk's run")
+        self.assertTrue((earlier.parent.parent / "well000" / "spike_times.npy").exists())
+
+    def test_results_of_a_deeper_layout_are_found_where_the_pipeline_puts_them(self):
+        # <date>/<extra>/<chip>/Network/<run>/data.raw.h5: the pipeline files
+        # it under <output>/<date>/<extra>, the two folders above the chip.
+        d = self.lab / "C" / "C" / "260901"
+        finished_run(d / "extra")
+        deeper = self.out / "260901" / "extra"
+        deeper.mkdir(parents=True)
+        (self.out / "Other" / "260901").mkdir(parents=True)
+        self.assertEqual(self.make()._output_roots_for(d), [deeper])
+
     def test_a_computer_with_its_own_nas_path(self):
         p = self.project("B6J", ["260901"])
         os.environ["FAKE_SLURM_NODES"] = "node-b"
@@ -388,6 +442,26 @@ class ClusterRunTest(Base):
         w._mirror(src, self.out)
         self.assertEqual(json.loads((self.out / "B6J" / "260901" / deep.name).read_text()),
                          {"260901": {"M1": {"000003": 4.0}}})
+
+    def test_a_newer_file_here_is_kept_by_either_copy(self):
+        w = self.make()
+        src = self.root / "copy"
+        (src / "P" / "260901").mkdir(parents=True)
+        old, new = src / "P" / "260901" / "old.txt", src / "P" / "260901" / "new.txt"
+        old.write_text("job's copy")
+        new.write_text("job's copy")
+        os.utime(old, (time.time() - 3600,) * 2)
+        for plain in (False, True):
+            here = self.out / "P" / "260901"
+            shutil.rmtree(here, ignore_errors=True)
+            here.mkdir(parents=True)
+            (here / "old.txt").write_text("newer here")
+            (here / "new.txt").write_text("older here")
+            os.utime(here / "new.txt", (time.time() - 7200,) * 2)
+            with mock.patch("shutil.which", return_value=None) if plain else contextlib.nullcontext():
+                w._mirror(src, self.out)
+            self.assertEqual((here / "old.txt").read_text(), "newer here", plain)
+            self.assertEqual((here / "new.txt").read_text(), "job's copy", plain)
 
     def test_a_date_not_on_the_nas_is_not_sent(self):
         local = self.root / "local-disk" / "Lab" / "P" / "P"
