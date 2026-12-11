@@ -5,7 +5,9 @@ const {
   useEffect,
   useCallback,
   useRef,
-  useMemo
+  useMemo,
+  createContext,
+  useContext
 } = React;
 const I = ({
   d,
@@ -1011,7 +1013,9 @@ function Line({
     rel: "noopener"
   }, React.createElement(Doc, {
     s: 14
-  }), " Report"), net && React.createElement("button", {
+  }), " Report"), report && React.createElement(FirstLookLink, {
+    project: f.project
+  }), net && React.createElement("button", {
     className: "btn sm",
     "aria-expanded": open,
     onClick: () => onWells(f)
@@ -3615,7 +3619,9 @@ function SheetProjects({
       className: "hint-s"
     }, "None of its dates is done yet.") : React.createElement("div", {
       className: "reps"
-    }, whole && React.createElement("span", {
+    }, React.createElement(FirstLookRep, {
+      project: dates[0].project
+    }), whole && React.createElement("span", {
       className: "rep-i whole"
     }, React.createElement("span", null, React.createElement("b", null, "All in one"), " ", React.createElement("span", {
       className: "hint-s"
@@ -3640,6 +3646,32 @@ function SheetProjects({
     className: "btn sm",
     onClick: () => setAll(true)
   }, "Show all ", rows.length)));
+}
+const FirstLookCtx = createContext({});
+function FirstLookLink({
+  project
+}) {
+  const url = useContext(FirstLookCtx)[project];
+  return url ? React.createElement("a", {
+    className: "btn sm",
+    href: url,
+    target: "_blank",
+    rel: "noopener",
+    title: "The first-look report for the whole project"
+  }, React.createElement(Ext, {
+    s: 13
+  }), " First look") : null;
+}
+function FirstLookRep({
+  project
+}) {
+  return useContext(FirstLookCtx)[project] ? React.createElement("span", {
+    className: "rep-i whole"
+  }, React.createElement("span", null, React.createElement("b", null, "First look"), " ", React.createElement("span", {
+    className: "hint-s"
+  }, "whole project")), React.createElement(FirstLookLink, {
+    project: project
+  })) : null;
 }
 function ReportLink({
   report
@@ -3828,7 +3860,7 @@ function OldProjects({
     className: "tw"
   }, React.createElement("table", {
     className: "tbl"
-  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Report"), React.createElement("th", null, "Project"), React.createElement("th", null, "Finished"))), React.createElement("tbody", null, recent.dates.map(d => {
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Reports"), React.createElement("th", null, "Project"), React.createElement("th", null, "Finished"))), React.createElement("tbody", null, recent.dates.map(d => {
     const dt = prettyDate(d.date);
     return React.createElement("tr", {
       key: d.path
@@ -3836,6 +3868,8 @@ function OldProjects({
       className: "hint-s"
     }, dt.year)), React.createElement("td", null, React.createElement(ReportLink, {
       report: reportOf(d)
+    }), " ", React.createElement(FirstLookLink, {
+      project: d.project
     })), React.createElement("td", null, prettyProject(d.project)), React.createElement("td", {
       className: "hint-s"
     }, d.finished ? ago(d.finished) : ""));
@@ -3980,16 +4014,18 @@ function OldProjects({
     className: "tw"
   }, React.createElement("table", {
     className: "tbl"
-  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Report"), React.createElement("th", null, "Project"), React.createElement("th", null, "Folder"), React.createElement("th", null, "State"), React.createElement("th", null, "Note"))), React.createElement("tbody", null, list.dates.map(d => {
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Reports"), React.createElement("th", null, "Project"), React.createElement("th", null, "Folder"), React.createElement("th", null, "State"), React.createElement("th", null, "Note"))), React.createElement("tbody", null, list.dates.map(d => {
     const dt = prettyDate(d.date),
       [say, k] = oldSay(d.state);
     return React.createElement("tr", {
       key: d.path
     }, React.createElement("td", null, React.createElement("b", null, dt.big), " ", React.createElement("span", {
       className: "hint-s"
-    }, dt.year)), React.createElement("td", null, d.state === "done" && React.createElement(ReportLink, {
+    }, dt.year)), React.createElement("td", null, d.state === "done" && React.createElement(React.Fragment, null, React.createElement(ReportLink, {
       report: reportOf(d)
-    })), React.createElement("td", null, prettyProject(d.project)), React.createElement("td", {
+    }), " ", React.createElement(FirstLookLink, {
+      project: d.project
+    }))), React.createElement("td", null, prettyProject(d.project)), React.createElement("td", {
       className: "hint-s mono"
     }, shortPath(d.path)), React.createElement("td", null, React.createElement("span", {
       className: "stamp " + k
@@ -4450,7 +4486,9 @@ function RunDetail({
     href: `/api/reports/view?path=${encodeURIComponent(report.path)}`
   }, React.createElement(Doc, {
     s: 14
-  }), " Report"), d.log && React.createElement("button", {
+  }), " Report"), React.createElement(FirstLookLink, {
+    project: d.project
+  }), d.log && React.createElement("button", {
     className: "btn sm",
     onClick: () => onLog(d.log, `${dt.big} ${dt.year} · ${jobName(d.job)}`)
   }, React.createElement(Lines, {
@@ -4739,6 +4777,7 @@ function App({
   });
   const [runId, setRunId] = useState(() => location.hash.startsWith("#run/") ? location.hash.slice(5) : null);
   const [reports, setReports] = useState({});
+  const [firstLook, setFirstLook] = useState({});
   const [wells, setWells] = useState({});
   const [openW, setOpenW] = useState({});
   const [log, setLog] = useState(null);
@@ -4807,13 +4846,19 @@ function App({
       }
     })();
   }, []);
-  const loadReports = useCallback(() => api("/api/reports").then(d => {
+  const loadReports = useCallback(() => Promise.all([api("/api/reports").then(d => {
     const m = {};
     (d.reports || []).forEach(r => {
       m[`${r.project}/${r.label}`] = r;
     });
     setReports(m);
-  }).catch(() => {}), []);
+  }).catch(() => {}), api("/api/first-look").then(d => {
+    const m = {};
+    (d.projects || []).forEach(x => {
+      if (x.url) m[x.project] = x.url;
+    });
+    setFirstLook(m);
+  }).catch(() => {})]), []);
   const refresh = useCallback(async force => {
     if (polling.current || !force && document.hidden) return;
     polling.current = true;
@@ -5194,7 +5239,9 @@ function App({
     history.pushState(null, "", "#" + k);
   };
   const TABS = [["dashboard", "Dashboard"], ["progress", "Progress", folders.length], ["add", "Add recordings"], ["reports", "AI report", Object.keys(reports).length], ["old", "Master Sheet"], ["settings", "Settings"]];
-  return React.createElement("div", {
+  return React.createElement(FirstLookCtx.Provider, {
+    value: firstLook
+  }, React.createElement("div", {
     className: "wrap"
   }, React.createElement("h1", {
     className: "sr"
@@ -5359,7 +5406,7 @@ function App({
   }), React.createElement(Toasts, {
     items: toasts,
     close: id => setToasts(t => t.filter(x => x.id !== id))
-  }));
+  })));
 }
 function Login({
   onIn

@@ -160,9 +160,9 @@ const sec=(w,title)=>[...w.document.querySelectorAll('.sec')].find(x=>x.querySel
         'Every date has the Report button on finished dates too');
 
   const rdHead=[...rd.querySelectorAll('th')].map(x=>x.textContent);
-  check(rdHead[0]==='Recording date'&&rdHead[1]==='Report', 'Recently done: the Report right next to the date');
+  check(rdHead[0]==='Recording date'&&rdHead[1]==='Reports', 'Recently done: the Reports (basic and first look) right next to the date');
   const evHead=[...every.querySelectorAll('th')].map(x=>x.textContent);
-  check(evHead[0]==='Recording date'&&evHead[1]==='Report', 'Every date: the Report right next to the date');
+  check(evHead[0]==='Recording date'&&evHead[1]==='Reports', 'Every date: the Reports (basic and first look) right next to the date');
   const mrun=sec(m.w,'Running now');
   const mrows=[...mrun.querySelectorAll('tbody tr')].map(r=>[...r.querySelectorAll('td')].map(x=>x.textContent));
   check(mrun.querySelectorAll('th')[3].textContent==='Computer'&&mrows[0][3]==='BenShalomLabServer'&&mrows[1][3]==='benshalom-labtower1',

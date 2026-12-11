@@ -5,7 +5,7 @@
 // happens in plain words, and the technical knobs live behind "Advanced".
 //
 // RULE: every hook sits above App's early returns (see docs/FIELD-NOTES.md §8).
-const {useState,useEffect,useCallback,useRef,useMemo} = React;
+const {useState,useEffect,useCallback,useRef,useMemo,createContext,useContext} = React;
 
 /* ── Icons ─────────────────────────────────────────────────────────────── */
 const I=({d,s=16,f="none",w=1.8})=>(
@@ -417,6 +417,7 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
       <div className="acts">
         {report&&<a className="btn ink sm" href={`/api/reports/view?path=${encodeURIComponent(report.path)}`}
                     target="_blank" rel="noopener"><Doc s={14}/> Report</a>}
+        {report&&<FirstLookLink project={f.project}/>}
         {net&&<button className="btn sm" aria-expanded={open} onClick={()=>onWells(f)}><Grid s={14}/> Wells</button>}
         {(net?.log||scan?.log)&&<button className="btn sm" onClick={()=>onLog(f)}><Lines s={14}/> Log</button>}
         {(net?.run_id||scan?.run_id)&&<button className="btn sm" title="Steps, wells, outputs and settings of this run"
@@ -1395,6 +1396,7 @@ function SheetProjects({user,toast,onChange,reports}){
            :dates.error?<span className="hint-s">Could not list its dates: {dates.error}</span>
            :dates.length===0?<span className="hint-s">None of its dates is done yet.</span>
            :<div className="reps">
+             <FirstLookRep project={dates[0].project}/>
              {whole&&<span className="rep-i whole"><span><b>All in one</b> <span className="hint-s">{severalDates(whole.label)}</span></span>
                <ReportLink report={whole}/></span>}
              {dates.map(t=>{const dt=prettyDate(t.date);return(
@@ -1407,6 +1409,20 @@ function SheetProjects({user,toast,onChange,reports}){
     {!all&&!ql&&rows.length>shown.length&&<div style={{marginTop:10}}>
       <button className="btn sm" onClick={()=>setAll(true)}>Show all {rows.length}</button></div>}
   </>);
+}
+
+// Each project's first-look report (MEA_Bench_Reports), {project: url}; App loads it.
+const FirstLookCtx=createContext({});
+function FirstLookLink({project}){
+  const url=useContext(FirstLookCtx)[project];
+  return url?<a className="btn sm" href={url} target="_blank" rel="noopener"
+                title="The first-look report for the whole project"><Ext s={13}/> First look</a>:null;
+}
+
+// In a project's list of reports: its first-look report, once it is built.
+function FirstLookRep({project}){
+  return useContext(FirstLookCtx)[project]?<span className="rep-i whole"><span><b>First look</b> <span className="hint-s">whole project</span></span>
+    <FirstLookLink project={project}/></span>:null;
 }
 
 // A finished date's report, to open in a new tab; or why there is none.
@@ -1483,10 +1499,10 @@ function OldProjects({user,toast,goSettings,reports,host}){
       <div className="sec-h"><div className="sec-t">Recently done</div>
         <div className="sec-d">{n("done")?`The last ${Math.min(25,n("done"))} of ${n("done")} done, newest first. Every date is under Every date below.`
                                           :"No old date has finished yet"}</div></div>
-      {recent&&recent.dates.length>0&&<div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Report</th>
+      {recent&&recent.dates.length>0&&<div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Reports</th>
         <th>Project</th><th>Finished</th></tr></thead><tbody>
         {recent.dates.map(d=>{const dt=prettyDate(d.date);return(
-          <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td><ReportLink report={reportOf(d)}/></td>
+          <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td><td><ReportLink report={reportOf(d)}/> <FirstLookLink project={d.project}/></td>
             <td>{prettyProject(d.project)}</td><td className="hint-s">{d.finished?ago(d.finished):""}</td></tr>);})}
       </tbody></table></div>}
     </div>
@@ -1532,10 +1548,10 @@ function OldProjects({user,toast,goSettings,reports,host}){
           <span className="hint-s">{list?`${list.total} date${list.total===1?"":"s"}`:"…"}</span>
         </div>
         {!list?<div className="skel" style={{height:120}}/>:list.dates.length===0?<div className="hint" style={{padding:"10px 2px"}}>No dates match.</div>:
-        <div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Report</th><th>Project</th><th>Folder</th><th>State</th><th>Note</th></tr></thead><tbody>
+        <div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Reports</th><th>Project</th><th>Folder</th><th>State</th><th>Note</th></tr></thead><tbody>
           {list.dates.map(d=>{const dt=prettyDate(d.date),[say,k]=oldSay(d.state);return(
             <tr key={d.path}><td><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></td>
-              <td>{d.state==="done"&&<ReportLink report={reportOf(d)}/>}</td><td>{prettyProject(d.project)}</td>
+              <td>{d.state==="done"&&<><ReportLink report={reportOf(d)}/> <FirstLookLink project={d.project}/></>}</td><td>{prettyProject(d.project)}</td>
               <td className="hint-s mono">{shortPath(d.path)}</td><td><span className={"stamp "+k}>{say}</span></td>
               <td className="hint-s">{d.detail||""}{d.finished&&d.state!=="waiting"?` · ${ago(d.finished)}`:""}</td></tr>);})}
         </tbody></table></div>}
@@ -1714,6 +1730,7 @@ function RunDetail({id,onLog,onBack}){
       <div className="acts" style={{alignItems:"center"}}>
         <span className={"stamp "+k} style={{fontSize:13}}>{say}</span>
         {report&&<a className="btn ink sm" target="_blank" rel="noopener" href={`/api/reports/view?path=${encodeURIComponent(report.path)}`}><Doc s={14}/> Report</a>}
+        <FirstLookLink project={d.project}/>
         {d.log&&<button className="btn sm" onClick={()=>onLog(d.log,`${dt.big} ${dt.year} · ${jobName(d.job)}`)}><Lines s={14}/> Log</button>}
       </div>
     </div>
@@ -1820,6 +1837,7 @@ function App({user,onSignOut}){
   // A run's detail page has its own address (#run/<id>) so Back works.
   const [runId,setRunId]=useState(()=>location.hash.startsWith("#run/")?location.hash.slice(5):null);
   const [reports,setReports]=useState({});
+  const [firstLook,setFirstLook]=useState({});   // {project: url of its first-look report}
   const [wells,setWells]=useState({});
   const [openW,setOpenW]=useState({});
   const [log,setLog]=useState(null);
@@ -1847,8 +1865,11 @@ function App({user,onSignOut}){
     const [s,c]=await Promise.all([api("/api/schema"),api("/api/config")]);setSchema(s);setCfg(c);
   }catch(e){setFatal(e.message);}})();},[]);
 
-  const loadReports=useCallback(()=>api("/api/reports").then(d=>{
-    const m={};(d.reports||[]).forEach(r=>{m[`${r.project}/${r.label}`]=r;});setReports(m);}).catch(()=>{}),[]);
+  const loadReports=useCallback(()=>Promise.all([
+    api("/api/reports").then(d=>{
+      const m={};(d.reports||[]).forEach(r=>{m[`${r.project}/${r.label}`]=r;});setReports(m);}).catch(()=>{}),
+    api("/api/first-look").then(d=>{
+      const m={};(d.projects||[]).forEach(x=>{if(x.url)m[x.project]=x.url;});setFirstLook(m);}).catch(()=>{})]),[]);
 
   // Status every 3 s, one request at a time, never while the tab is hidden.
   const refresh=useCallback(async force=>{
@@ -2045,7 +2066,7 @@ function App({user,onSignOut}){
   const openLogPath=(path,title)=>{const l={path,title,lines:[]};setLog(l);loadLog(l);};
   const pickTab=k=>{setRunId(null);setTab(k);history.pushState(null,"","#"+k);};
   const TABS=[["dashboard","Dashboard"],["progress","Progress",folders.length],["add","Add recordings"],["reports","AI report",Object.keys(reports).length],["old","Master Sheet"],["settings","Settings"]];
-  return (
+  return (<FirstLookCtx.Provider value={firstLook}>
     <div className="wrap">
       <h1 className="sr">MEA Bench — analysis control</h1>
       {PAGE_VERSION&&status?.app_version&&String(status.app_version)!==PAGE_VERSION&&
@@ -2109,7 +2130,7 @@ function App({user,onSignOut}){
       {log&&<LogDrawer log={log} live={logLive} onClose={()=>setLog(null)}/>}
       <Confirm ask={confirmAsk} onClose={closeAsk}/>
       <Toasts items={toasts} close={id=>setToasts(t=>t.filter(x=>x.id!==id))}/>
-    </div>);
+    </div></FirstLookCtx.Provider>);
 }
 
 /* ── Signing in ───────────────────────────────────────────────────────── */
