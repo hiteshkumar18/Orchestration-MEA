@@ -66,6 +66,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import checkpoints  # noqa: E402
 import slurm_backend  # noqa: E402
 import memguard  # noqa: E402
+import lifecycle  # noqa: E402
 from driver_schema import build_driver_args, default_options  # noqa: E402
 from mea_repo import find_mea_repo, find_driver_python, check_python, required_imports  # noqa: E402
 
@@ -1502,6 +1503,11 @@ class Watcher:
         return {"cancelled": len(in_flight), "runs": in_flight}
 
     HELD_DETAIL = "on hold — taken off the queue by hand"
+    # A job given up because the bench is shutting down. Its record stays in
+    # flight, so the next start marks it interrupted and carries it on, as
+    # after a crash. Recorded as failed, it was left stopped until someone
+    # noticed (two activity scans on 2026-12-10).
+    CUT_BY_SHUTDOWN = "cut short by the bench shutting down"
     PREEMPTED_DETAIL = ("paused to make room for someone's date; it carries on later, "
                         "keeping the wells it finished")
 
@@ -1562,27 +1568,42 @@ class Watcher:
                 if not batch["finished"] and batch["pending"] & keys:
                     batch["cancelled"] = True
 
-    def resume_interrupted(self) -> list[dict]:
+    def resume_interrupted(self, report: Optional[Callable[[dict], None]] = None) -> list[dict]:
         """Put people's runs that this start cut short back in line, as Resume
         does (finished wells are kept): each for whoever started it, with its
         priority, in the order they were sent. An old project's run is left
-        to the Master Sheet, which carries it on itself."""
+        to the Master Sheet, which carries it on itself.
+
+        Each batch is reported with `report` when it ends, if it was to be
+        reported before the restart (a date the scan loop found: if reports
+        are made automatically). Carried on without it, a run cut by a restart
+        never got its report."""
         cut = set(getattr(self, "_cut_by_restart", ()))
         groups: dict[tuple, list[str]] = {}
-        entries = sorted(self.state.all().items(), key=lambda kv: kv[1].get("dispatched_at") or "")
+        everything = self.state.all()
+        entries = sorted(everything.items(), key=lambda kv: kv[1].get("dispatched_at") or "")
+        carried = set()
         for key, e in entries:
             if key not in cut or e.get("status") != "interrupted" or e.get("backfill"):
                 continue
+            reported = bool(e.get("batch_report") if e.get("batch") else self.cfg.auto_handoff)
             who = (e.get("started_by") or "", e.get("started_by_email") or "",
-                   bool(e.get("priority")))
+                   bool(e.get("priority")), e.get("batch"), reported)
             folders = groups.setdefault(who, [])
             folder = key.rsplit("::", 1)[0]
+            carried.add(key)
             if folder not in folders:
                 folders.append(folder)
         answers = []
-        for (name, email, priority), folders in groups.items():
+        for (name, email, priority, batch, reported), folders in groups.items():
+            # The batch's dates that ended before the restart: reported with it.
+            earlier = frozenset(k for k, e in everything.items()
+                                if batch and e.get("batch") == batch and k not in carried
+                                and e.get("status") not in self.IN_FLIGHT)
             res = self.queue_folders(folders, user={"name": name, "email": email} if name else None,
-                                     priority=priority, note="carried on after the bench restarted")
+                                     priority=priority, note="carried on after the bench restarted",
+                                     batch_id=batch, earlier=earlier,
+                                     on_complete=report if reported else None)
             LOG.info("Carried on after the restart%s: %s", f" for {name}" if name else "",
                      ", ".join(sorted({q["name"] for q in res["queued"]})) or "nothing")
             answers.append(res)
@@ -2059,11 +2080,15 @@ class Watcher:
 
     def dispatch(self, run_dir: Path, job: str = JOB_NETWORK, detail: str = "",
                  user: Optional[dict] = None, priority: bool = False,
-                 redo: bool = False, backfill: bool = False) -> None:
+                 redo: bool = False, backfill: bool = False,
+                 batch: Optional[str] = None, batch_report: bool = False) -> None:
         """Start one analysis of one folder. `user` started it by hand; a
         date the scan loop found is started by whoever is watching. `redo`:
         every well from the beginning, not only the ones not finished yet.
-        `backfill`: an old project from the master sheet, behind everyone."""
+        `backfill`: an old project from the master sheet, behind everyone.
+        `batch`: the batch it was queued in, and `batch_report` whether that
+        batch is reported, kept with it so that a restart can carry the batch
+        on (resume_interrupted)."""
         # The settings this date runs with, whatever is saved after this.
         own_cfg = copy.deepcopy(self.cfg)
         key = self.state_key(run_dir.resolve(), job)
@@ -2108,7 +2133,8 @@ class Watcher:
 
         common = {"job": job, "job_label": label, "run": run_dir.name,
                   "command": printable, "detail": detail, "priority": bool(priority),
-                  "redo": redo, "backfill": backfill,
+                  "redo": redo, "backfill": backfill, "batch": batch,
+                  "batch_report": bool(batch and batch_report),
                   "output_dir": self.cfg.result_dir_for(run_dir, job), **who}
         with self._line_cv:
             if priority:
@@ -2133,7 +2159,10 @@ class Watcher:
         self._cancel.pop(key, None)
         # A previous run's cluster job is not this run's: a restart would
         # otherwise follow the old job again.
+        # Nor is the last run's outcome: a run carried on after a restart went
+        # on showing "interrupted — …" as what went wrong, and a finish time.
         self.state.update(key, status="dispatched", dispatched_at=_now(),
+                          error=None, completed_at=None, returncode=None, duration_s=None,
                           log=str(log_path), slurm_job_id=None, slurm_token=None,
                           slurm_log=None, slurm_out=None, slurm_log_offset=None,
                           slurm_state=None, worker=None, cluster_part=None,
@@ -2570,8 +2599,11 @@ class Watcher:
         cap_s = max(0.0, self.cfg.max_runtime_hours) * 3600
         started = time.time()
 
+        if lifecycle.SHUTDOWN.is_set():
+            return -1, self.CUT_BY_SHUTDOWN
         proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT,
                                 env=env, start_new_session=True)
+        lifecycle.track(proc)
         with self._active_lock:
             self._own_pids.add(proc.pid)
         LOG.info("%s [%s] pid %s started", run_name, label, proc.pid)
@@ -2583,9 +2615,17 @@ class Watcher:
                 # Short, so a stop asked for from the page takes effect within
                 # seconds; the stall checks below are timed, not counted.
                 rc = proc.wait(timeout=5)
+                if lifecycle.ended_by_shutdown(rc):
+                    return rc, self.CUT_BY_SHUTDOWN
                 return rc, None
             except subprocess.TimeoutExpired:
                 pass
+
+            if lifecycle.SHUTDOWN.is_set():
+                LOG.warning("%s [%s] the bench is shutting down — ending pid %s; the next "
+                            "start carries it on", run_name, label, proc.pid)
+                self._kill_tree(proc)
+                return -1, self.CUT_BY_SHUTDOWN
 
             if self._cancel.get(key) == "held":
                 LOG.warning("%s [%s] taken off the queue — ending pid %s",
@@ -2822,7 +2862,7 @@ class Watcher:
                  f"{src}{os.sep}", f"{dst}{os.sep}"],
                 stdout=subprocess.DEVNULL, stderr=err) as proc:
             while proc.poll() is None:
-                if key in self._cancel or self._halt.is_set():
+                if key in self._cancel or self._halt.is_set() or lifecycle.SHUTDOWN.is_set():
                     proc.terminate()
                     try:
                         proc.wait(timeout=10)
@@ -2944,6 +2984,21 @@ class Watcher:
         # shared <scratch>/<date> would let one job delete another's live
         # scratch below.
         local = self._scratch_root() / self.cfg.project_of(run_dir) / run_dir.name
+        left = self._left_mark(local)
+        if left.exists():
+            # The copy back a shutdown skipped: done now, before the scratch is
+            # replaced, or the wells finished then would be analysed again.
+            try:
+                if local.is_dir():
+                    LOG.info("%s: copying back the results a shutdown left at %s",
+                             run_dir.name, local)
+                    self._mirror(local, Path(self.cfg.output_dir))
+                left.unlink(missing_ok=True)
+            except (OSError, shutil.Error, SummaryError) as exc:
+                # Kept, mark and all; this run goes straight to the output folder.
+                LOG.error("%s: could not copy back the results a shutdown left at %s (%s); "
+                          "they are kept there", run_dir.name, local, exc)
+                return None
         try:
             if local.exists() and self._may_delete(local.resolve()):
                 shutil.rmtree(local, ignore_errors=True)
@@ -2977,12 +3032,31 @@ class Watcher:
                 LOG.info("%s: copying previous results down to %s",
                          run_dir.name, local / rel)
                 self._mirror(existing, local / rel)
+            # From here until the copy back, the newest results are only on
+            # scratch. Marked before the job starts, so that a crash or a power
+            # loss leaves the mark as well: the next run copies them back first.
+            self._left_mark(local).touch()
         except OSError as exc:
             LOG.warning("%s: could not prepare local staging (%s); running "
                         "against the output directory directly", run_dir.name, exc)
             self._remove_scratch(local)
             return None
         return local, []
+
+    @staticmethod
+    def _left_mark(local: Path) -> Path:
+        """Beside a run's scratch while its results are not copied back yet
+        (_stage_in to _stage_out). Beside, not inside, or the copy would carry it."""
+        return local.with_name(local.name + ".copy-back-pending")
+
+    def _leave_on_scratch(self, run_dir: Path, local: Path) -> None:
+        """At a shutdown: keep the staged results where they are, marked since
+        _stage_in, for the next run of the date to copy back. Copying them now
+        can take half an hour, and the service manager stops waiting after a minute."""
+        LOG.warning("%s: results left at %s; the next run of this date copies them back",
+                    run_dir.name, local)
+        with self._stage_lock:
+            self._stage_reserved.pop(str(local), None)
 
     def _may_delete(self, target: Path) -> bool:
         """Whether a scratch path may be deleted: inside the scratch root, and
@@ -3017,6 +3091,8 @@ class Watcher:
             return
         if not self._may_delete(target):
             return
+        # Nothing left to copy back: the results were copied, or there were none.
+        self._left_mark(local).unlink(missing_ok=True)
         shutil.rmtree(target, ignore_errors=True)
         for d in (target.parent, root):
             if d == root.parent:
@@ -3220,11 +3296,16 @@ class Watcher:
             self.state.update(key, detail=f"queued — waiting for a free {label.lower()} slot")
             self.on_event("queued", {"run": run_dir.name, "job": job})
             wait = max(1, self.cfg.queue_poll_seconds)
-            while not self._halt.is_set() and key not in self._cancel:
+            while (not self._halt.is_set() and key not in self._cancel
+                   and not lifecycle.SHUTDOWN.is_set()):
                 if self._take_slot(job, key, slot, timeout=wait):
                     break
             else:
                 if self._end_cancelled_before_start(key):
+                    return
+                if lifecycle.SHUTDOWN.is_set():
+                    # Still in line: the next start marks it interrupted and carries it on.
+                    LOG.warning("%s [%s] not started: the bench is shutting down", run_dir.name, label)
                     return
                 self.state.update(key, status="failed", completed_at=_now(),
                                   error="server shut down before the job could start")
@@ -3317,6 +3398,7 @@ class Watcher:
             self._active[job] = self._active.get(job, 0) + 1
         self.state.update(key, status="running", started_at=_now())
         self.on_event("running", {"run": run_dir.name, "job": job})
+        cut = False
         try:
             env = dict(os.environ)
             # Reduces CUDA fragmentation, which is what the allocator suggests
@@ -3356,6 +3438,14 @@ class Watcher:
                 fh.flush()
                 rc, stall = self._supervise(run_cmd, env, fh, log_path,
                                             run_dir.name, label, key, scratch=staged)
+            if stall == self.CUT_BY_SHUTDOWN:
+                # Left "running": the next start marks it interrupted and carries it on.
+                cut = True
+                LOG.warning("%s [%s] left for the next start to carry on", run_dir.name, label)
+                if staged is not None:
+                    self._leave_on_scratch(run_dir, staged)
+                    staged = None
+                return
             # The driver carries on after a killed well, so the job can still
             # end "done". Say so, or the missing well is a mystery later.
             mem_note = None
@@ -3404,9 +3494,12 @@ class Watcher:
                 slot.release()
             # Terminal either way — a failed job must still close its batch, or
             # the batch would never finish and no report would ever be built.
+            # A job cut by the shutdown is not terminal: its batch and date
+            # stay open for the next start.
             self._cancel.pop(key, None)
-            self._batch_finished(key)
-            self._date_finished(key)
+            if not cut:
+                self._batch_finished(key)
+                self._date_finished(key)
 
     def _conclude(self, run_dir: Path, job: str, key: str, label: str, rc: int,
                   stall: Optional[str], log_path: Path, started: float,
@@ -3483,14 +3576,21 @@ class Watcher:
         """Hand one date to the Slurm queue and see it through. Holds this
         server's slot until the job has ended and its results are here."""
         label = JOB_LABELS.get(job, job)
-        detached = False
+        detached = cut = False
         with self._active_lock:
             self._active[job] = self._active.get(job, 0) + 1
         try:
+            if lifecycle.SHUTDOWN.is_set():
+                # Not sent: left in flight for the next start to carry on.
+                cut = True
+                return
             sub = self._submit_to_cluster(run_dir, key, cmd, log_path)
             if sub is None:
                 return
             detached = self._see_cluster_job_through(run_dir, job, key, label, log_path, cmd, sub)
+        except lifecycle.ShutdownCut:
+            cut = True
+            LOG.warning("%s [%s] not sent: the bench is shutting down", run_dir.name, label)
         except Exception as exc:  # noqa: BLE001
             self.state.update(key, status="failed", completed_at=_now(), error=str(exc))
             LOG.exception("%s [%s]: the cluster job raised", run_dir.name, label)
@@ -3500,7 +3600,7 @@ class Watcher:
                 self._active[job] = max(0, self._active.get(job, 1) - 1)
             if slot is not None:
                 slot.release()
-            if not detached:
+            if not detached and not cut:
                 self._cancel.pop(key, None)
                 self._batch_finished(key)
                 self._date_finished(key)
@@ -3553,8 +3653,11 @@ class Watcher:
                 self.state.update(key, detail="copying earlier results for the cluster")
                 if not self._mirror_unless_stopped(existing, out / "seed" / rel, key):
                     self._remove_cluster_out(out)
-                    if not self._end_cancelled_before_start(key):
-                        fail("server shut down before the job could start")
+                    if self._end_cancelled_before_start(key):
+                        return None
+                    if lifecycle.SHUTDOWN.is_set():
+                        raise lifecycle.ShutdownCut(run_dir.name)
+                    fail("server shut down before the job could start")
                     return None
         except (OSError, shutil.Error) as exc:
             self._remove_cluster_out(out)
@@ -3700,7 +3803,8 @@ class Watcher:
         lost = False
         st: dict = {}
         while True:
-            if self._halt.is_set() and self._cancel.get(key) != "stopped":
+            if ((self._halt.is_set() or lifecycle.SHUTDOWN.is_set())
+                    and self._cancel.get(key) != "stopped"):
                 LOG.info("%s: left running on the cluster (job %s); picked up again on restart",
                          run_dir.name, job_id)
                 return self.DETACHED
@@ -3778,14 +3882,23 @@ class Watcher:
             code = "" if (lost or failures) else str(st.get("exit_code") or "")
             if state in ("COMPLETED", "FAILED") and code.split(":")[0].isdigit():
                 rc = int(code.split(":")[0])
+        if lifecycle.SHUTDOWN.is_set():
+            # The job has ended; the next start finds it so and copies its results.
+            LOG.info("%s: cluster job %s ended; its results are copied at the next start",
+                     run_dir.name, job_id)
+            return self.DETACHED
         self._sweep_left_scratch(run_dir, node, token, log_path, rc)
         self.state.update(key, detail="copying results from the cluster", slurm_state=state)
         copied = self._pull_cluster_results(run_dir, out)
+        if copied is None and lifecycle.SHUTDOWN.is_set():
+            # The copy was cut short, not refused: done again at the next start.
+            return self.DETACHED
         if copied is not None:
             self._remove_cluster_out(out)
         if (may_continue and state == "TIMEOUT" and not reason and not lost
                 and copied is not None and rc not in slurm_backend.EXIT_SAY
-                and key not in self._cancel and not self._halt.is_set()):
+                and key not in self._cancel and not self._halt.is_set()
+                and not lifecycle.SHUTDOWN.is_set()):
             reason = self._carry_on_past_time_limit(run_dir, key, label)
             if reason is None:
                 return self.AGAIN
@@ -3923,6 +4036,8 @@ class Watcher:
                         {"job_id": e["slurm_job_id"], "token": e["slurm_token"],
                          "job_log": e.get("slurm_log") or "",
                          "offset": int(e.get("slurm_log_offset") or 0), "started": started})
+                except lifecycle.ShutdownCut:
+                    detached = True          # its next part was not sent; the next start sends it
                 except Exception as exc:  # noqa: BLE001
                     self.state.update(key, status="failed", completed_at=_now(), error=str(exc))
                     LOG.exception("%s: following cluster job %s raised", run_dir.name,
@@ -4044,7 +4159,8 @@ class Watcher:
     def queue_folders(self, paths: list[str], rerun: bool = False,
                       on_complete: Optional[Callable[[dict], None]] = None,
                       user: Optional[dict] = None, priority: bool = False,
-                      redo: bool = False, note: str = "") -> dict:
+                      redo: bool = False, note: str = "", batch_id: Optional[str] = None,
+                      earlier: frozenset = frozenset()) -> dict:
         """Queue folders for analysis, and track them as one batch.
 
         Folders already analysed are skipped unless `rerun` is asked for: a
@@ -4059,13 +4175,17 @@ class Watcher:
         """
         self.place_report_instructions()
         with self._queue_lock:
-            return self._queue_folders(paths, rerun, on_complete, user, priority, redo, note)
+            return self._queue_folders(paths, rerun, on_complete, user, priority, redo, note,
+                                       batch_id, earlier)
 
     def _queue_folders(self, paths: list[str], rerun: bool,
                        on_complete: Optional[Callable[[dict], None]],
                        user: Optional[dict], priority: bool = False,
-                       redo: bool = False, note: str = "") -> dict:
-        batch_id = f"batch-{int(time.time())}-{len(self._batches) + 1}"
+                       redo: bool = False, note: str = "", batch_id: Optional[str] = None,
+                       earlier: frozenset = frozenset()) -> dict:
+        """`batch_id` and `earlier`: a batch a restart cut short, carried on. Its
+        jobs that ended before the restart (`earlier`) are still reported with it."""
+        batch_id = batch_id or f"batch-{int(time.time())}-{len(self._batches) + 1}"
         queued: list[dict] = []
         skipped: list[dict] = []
 
@@ -4112,7 +4232,7 @@ class Watcher:
                 self._hand_queued.update(q["key"] for q in queued)
                 self._batches[batch_id] = {
                     "id": batch_id,
-                    "keys": {q["key"] for q in queued},
+                    "keys": {q["key"] for q in queued} | set(earlier),
                     "pending": {q["key"] for q in queued},
                     "created_at": _now(),
                     "finished": False,
@@ -4123,7 +4243,8 @@ class Watcher:
                      ", ".join(sorted({q["name"] for q in queued})))
             for q in queued:
                 self.dispatch(Path(q["path"]), q["job"], user=user, priority=priority,
-                              redo=redo and q["job"] == JOB_NETWORK,
+                              redo=redo and q["job"] == JOB_NETWORK, batch=batch_id,
+                              batch_report=bool(on_complete or self.on_batch_done),
                               detail=(note or "queued by hand") + (" as priority" if priority else "")
                               + (", every well from the beginning"
                                  if redo and q["job"] == JOB_NETWORK else ""))

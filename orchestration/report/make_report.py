@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from datetime import date, datetime
@@ -260,7 +261,12 @@ dates is the same plate.</p></main></body></html>"""
     (report_dir / "report.html").write_text(doc)
 
 
+# The export folder this run made (None with --out: that folder is the caller's).
+_MADE_HERE: Path | None = None
+
+
 def main() -> None:
+    global _MADE_HERE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project-dir", type=Path, required=True,
                     help="Results folder of one project, e.g. .../spike_detection/IPN_Organoids_08142026_PVS")
@@ -316,7 +322,13 @@ def main() -> None:
     label = re.sub(r"[^A-Za-z0-9_-]", "", a.label) or (dates[0] if len(dates) == 1 else f"{dates[0]}-{dates[-1]}_{len(dates)}dates")
     hdir = a.out.resolve() if a.out else pdir / handoff.HANDOFF_DIRNAME / f"{datetime.now():%Y%m%d_%H%M%S}_{label}"
     report = hdir / "report"
+    if not a.out:
+        # Exports a crash left half made: none is to be taken for a date's newest.
+        handoff.put_aside_abandoned([hdir.parent])
     report.mkdir(parents=True, exist_ok=False)
+    if not a.out:
+        _MADE_HERE = hdir
+        handoff.mark_incomplete(hdir)
 
     # The input folder the results came from, for the record (read-only).
     watch = ""
@@ -358,6 +370,7 @@ def main() -> None:
         overview(report, dates, built, pdir.name)
         print(f"overview: {report / 'report.html'}")
 
+    handoff.mark_complete(hdir)
     print(json.dumps({"report": str(report / "report.html"), "folder": str(hdir), "dates": dates,
                       "built": built, "network_wells": len(full["network_wells"]),
                       "activity_runs": len(full["activity_runs"])}, indent=2))
@@ -365,5 +378,20 @@ def main() -> None:
         sys.exit(1)
 
 
+class _Ended(SystemExit):
+    """SIGTERM: the bench is shutting down and makes this report again at its next start."""
+
+
+def _on_term(sig, frame):
+    raise _Ended(128 + sig)
+
+
 if __name__ == "__main__":
-    main()
+    signal.signal(signal.SIGTERM, _on_term)
+    try:
+        main()
+    except (_Ended, KeyboardInterrupt, Exception):
+        # Ended or crashed part way: the half-made folder would be the date's newest export.
+        if _MADE_HERE is not None:
+            shutil.rmtree(_MADE_HERE, ignore_errors=True)
+        raise

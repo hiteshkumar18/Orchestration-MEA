@@ -91,6 +91,10 @@ class SlurmClient:
             raise SlurmError(f"the cluster did not answer within {self.timeout:g}s", uncertain=True)
         except OSError as exc:
             raise SlurmError(f"could not run {self.path}: {exc}")
+        if r.returncode < 0:
+            # Killed part way (a restart of the bench kills it with the bench):
+            # a submit may have reached the queue all the same.
+            raise SlurmError(f"{self.path} was stopped by signal {-r.returncode}", uncertain=True)
         if r.returncode:
             err = r.stderr.strip()
             try:
