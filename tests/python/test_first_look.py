@@ -14,6 +14,8 @@ from unittest import mock
 import _path  # noqa: F401
 import api
 import first_look
+
+ANALYSED = api._analysed_dates   # the real one; ApiTest swaps it out
 from fastapi import HTTPException
 
 
@@ -130,6 +132,32 @@ class QueueTest(Fixture):
         self.assertEqual(self.wait(fl, "P1")["state"], "off")
         self.assertEqual(self.called(), [])
 
+    def test_the_report_reads_the_folders_the_bench_analysed(self):
+        # Raw data where the report would not look: <nas>/<lab>/<P>/<P>/<date>, and one date elsewhere.
+        nas = self.tmp / "nas"
+        a, b = nas / "KohlLab" / "P1" / "P1" / "261023", nas / "kohlLab" / "P1" / "P1" / "261117"
+        for d in (a, b):
+            d.mkdir(parents=True)
+        write_run_sh(self.code, f"""
+ls -l $RAW_DATA_ROOT/$2/$2 > {self.tmp}/seen.txt
+mkdir -p {self.reports}/$2 && echo x > {self.reports}/$2/report.html
+echo {self.reports}/$2/report.html
+""")
+        fl = first_look.FirstLook(self.tmp / "work" / "first_look", lambda: self.cfg,
+                                  lambda p: {"261023": str(a), "261117": str(b)} if p == "P1" else {})
+        stale = self.tmp / "work" / "first_look" / "raw" / "P1" / "P1" / "P1" / "240101"
+        stale.parent.mkdir(parents=True)
+        stale.symlink_to(nas)
+        fl.request("P1", "test")
+        self.assertEqual(self.wait(fl, "P1")["state"], "done")
+        seen = (self.tmp / "seen.txt").read_text()
+        self.assertIn(f"261023 -> {a}", seen)
+        self.assertIn(f"261117 -> {b}", seen)
+        self.assertNotIn("240101", seen, "links from an earlier build are replaced")
+        self.assertTrue(a.is_dir() and b.is_dir() and nas.is_dir(), "only links are removed")
+        fl.request("P2", "test")
+        self.assertEqual(self.wait(fl, "P2")["state"], "done", "no analysed dates: the configured root")
+
     def test_a_project_is_never_a_path(self):
         fl = self.queue()
         for bad in ("", "..", "a/b", "../P1"):
@@ -154,12 +182,32 @@ class ApiTest(Fixture):
         self.audit = []
         for name, value in (("_watcher", SimpleNamespace(cfg=self.cfg)),
                             ("_first_look", None),
+                            ("_analysed_dates", lambda project: {}),
                             ("WORK_DIR", self.tmp / "work"),
                             ("CONFIG_PATH", self.tmp / "work" / "job.json"),
                             ("_audit", lambda req, action, detail="": self.audit.append((action, detail)))):
             p = mock.patch.object(api, name, value)
             p.start()
             self.addCleanup(p.stop)
+
+    def test_analysed_dates_take_the_newest_analysis_of_each_date(self):
+        nas = self.tmp / "nas"
+        old_copy, new_copy, other = (nas / "a" / "P1" / "240101", nas / "b" / "P1" / "240101",
+                                     nas / "a" / "P1" / "240108")
+        for d in (old_copy, new_copy, other, nas / "a" / "P1" / "P1"):
+            d.mkdir(parents=True)
+        history = mock.Mock(list=lambda **kw: {"runs": [
+            {"folder": str(old_copy), "completed_at": "2026-12-01T10:00:00"},
+            {"folder": str(nas / "a" / "P1" / "P1"), "completed_at": "2026-12-01T11:00:00"}]})
+        state = mock.Mock(all=lambda: {f"{new_copy}::network": {"status": "done", "completed_at": "2026-12-05T10:00:00"},
+                                       f"{other}::network": {"status": "failed"}})
+        feeder = mock.Mock(db=mock.Mock(list=lambda **kw: {"dates": [
+            {"path": str(other), "updated": "2026-12-02T00:00:00"}, {"path": "/nowhere/P1/240115"}]}))
+        with mock.patch.object(api, "_watcher", SimpleNamespace(cfg=self.cfg, history=history, state=state)), \
+             mock.patch.object(api, "get_feeder", lambda: feeder):
+            dates = ANALYSED("P1")
+        self.assertEqual(dates, {"240101": str(new_copy), "240108": str(other)},
+                         "newest of the two copies; not a project folder; not a folder that is not there")
 
     def test_the_export_queues_the_report_only_when_switched_on(self):
         self.cfg.first_look = False

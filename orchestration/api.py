@@ -38,6 +38,7 @@ import argparse
 import dataclasses
 import logging
 import os
+import re
 import socket
 import sys
 import threading
@@ -1895,8 +1896,38 @@ def get_first_look() -> first_look.FirstLook:
     global _first_look
     with _first_look_lock:
         if _first_look is None:
-            _first_look = first_look.FirstLook(WORK_DIR / "first_look", lambda: get_watcher().cfg)
+            _first_look = first_look.FirstLook(WORK_DIR / "first_look", lambda: get_watcher().cfg,
+                                               _analysed_dates)
         return _first_look
+
+
+def _analysed_dates(project: str) -> dict[str, str]:
+    """{date: input folder} for the project's finished dates, from the run history, the
+    watcher and the Master Sheet; where a date was analysed from two folders, the newest."""
+    newest: dict[str, tuple[str, str]] = {}
+
+    def seen(folder: Optional[str], when: Optional[str]) -> None:
+        f = Path(folder or "")
+        if (folder and re.fullmatch(r"\d{6}", f.name) and JobConfig.project_of(f) == project and f.is_dir()
+                and (f.name not in newest or (when or "") > newest[f.name][0])):
+            newest[f.name] = (when or "", str(f))
+
+    w = get_watcher()
+    sources = (
+        lambda: [(r["folder"], r["completed_at"]) for r in
+                 w.history.list(project=project, status="done", limit=100000)["runs"]] if w.history else [],
+        lambda: [(k.split("::")[0], e.get("completed_at")) for k, e in w.state.all().items()
+                 if e.get("status") == "done"],
+        lambda: [(r["path"], r.get("finished") or r.get("updated")) for r in
+                 get_feeder().db.list(state="done", q=project, limit=1000)["dates"]],
+    )
+    for source in sources:
+        try:
+            for folder, when in source():
+                seen(folder, when)
+        except Exception:  # noqa: BLE001 — one record unreadable: use the others
+            LOG.exception("%s: could not read where its dates were analysed from", project)
+    return {date: folder for date, (_, folder) in newest.items()}
 
 
 def _first_look_after_export(project: str) -> None:
