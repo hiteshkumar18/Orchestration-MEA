@@ -66,7 +66,7 @@ from mea_repo import (  # noqa: E402
 )
 import native_picker  # noqa: E402
 from watcher import (  # noqa: E402
-    JobConfig, Watcher, DEFAULT_WORK_DIR, JOB_LABELS,
+    JobConfig, Watcher, DEFAULT_WORK_DIR, JOB_LABELS, JOB_NEXTFLOW, LANES,
     check_watch_folder, find_recordings, has_finished_marker, list_h5, ListingTimeout,
     path_is_within, same_path, true_case,
 )
@@ -318,12 +318,17 @@ class ConfigPayload(BaseModel):
     backfill_min_free_gb: Optional[float] = None
     backfill_first: Optional[list[str]] = None
     backfill_skip: Optional[list[str]] = None
+    # Varda's Nextflow pipeline for dates picked by hand. None keeps what is set.
+    nextflow_enabled: Optional[bool] = None
+    nextflow_output_dir: Optional[str] = None
+    nextflow_max_jobs: Optional[int] = None
 
 
 CLUSTER_FIELDS = ("executor", "slurm_nodes", "slurm_nas_here", "slurm_cpus", "slurm_mem_gb",
                   "slurm_hours", "slurm_max_jobs", "slurm_gpu_node")
 BACKFILL_FIELDS = ("backfill_enabled", "backfill_sheet", "backfill_min_free_gb",
                    "backfill_first", "backfill_skip")
+NEXTFLOW_FIELDS = ("nextflow_enabled", "nextflow_output_dir", "nextflow_max_jobs")
 
 
 class BrowsePayload(BaseModel):
@@ -366,6 +371,7 @@ class QueuePayload(BaseModel):
     priority: bool = False     # ahead of every regular date still waiting
     redo: bool = False         # every well from the beginning, not only unfinished ones
     auto_handoff: Optional[bool] = None   # None = use the saved setting
+    lane: str = "standard"     # "standard", "nextflow" (Varda's pipeline) or "both"
 
 
 # --------------------------------------------------------------------------- #
@@ -442,7 +448,8 @@ def api_get_config():
         "nwb_convert": cfg.nwb_convert,
         "nwb_python": cfg.nwb_python,
         "nwb_compression": cfg.nwb_compression,
-        **{k: getattr(cfg, k) for k in CLUSTER_FIELDS + BACKFILL_FIELDS},
+        **{k: getattr(cfg, k) for k in CLUSTER_FIELDS + BACKFILL_FIELDS + NEXTFLOW_FIELDS},
+        "nextflow_problems": cfg.nextflow_problems() if cfg.nextflow_enabled else [],
         "slurm_client": cfg.slurm_client,
         "cluster_ready": os.access(cfg.slurm_client, os.X_OK),
     }
@@ -502,11 +509,12 @@ def api_set_config(payload: ConfigPayload, request: Request):
     # watchdog, the run-time cap and the like. The page does not send them,
     # so building the config from the page alone put them back to their
     # defaults on every save. Keep what is set now.
-    sent = (set(ConfigPayload.model_fields) - set(CLUSTER_FIELDS) - set(BACKFILL_FIELDS)) | {"work_dir"}
+    sent = (set(ConfigPayload.model_fields) - set(CLUSTER_FIELDS) - set(BACKFILL_FIELDS)
+            - set(NEXTFLOW_FIELDS)) | {"work_dir"}
     for f in dataclasses.fields(JobConfig):
         if f.name not in sent:
             setattr(cfg, f.name, getattr(watcher.cfg, f.name))
-    for k in CLUSTER_FIELDS + BACKFILL_FIELDS:
+    for k in CLUSTER_FIELDS + BACKFILL_FIELDS + NEXTFLOW_FIELDS:
         v = getattr(payload, k)
         if v is not None:
             setattr(cfg, k, v)
@@ -1774,9 +1782,12 @@ def _resume_pending_reports() -> None:
 
 
 def _batch_handoff(batch: dict) -> None:
-    """Report a finished batch. Runs on its own thread."""
-    folders = sorted({k.split("::")[0] for k in batch.get("keys", [])})
-    _report_folders(folders, f"Batch {batch['id']}")
+    """Report a finished batch. Runs on its own thread. The standard report
+    reads the Bench's own results, so Nextflow runs are not part of it."""
+    folders = sorted({k.split("::")[0] for k in batch.get("keys", [])
+                      if not k.endswith(f"::{JOB_NEXTFLOW}")})
+    if folders:
+        _report_folders(folders, f"Batch {batch['id']}")
 
 
 def _date_handoff(folder: str) -> None:
@@ -1801,13 +1812,21 @@ def api_queue(payload: QueuePayload, request: Request):
     if errors:
         raise HTTPException(400, {"errors": errors})
 
+    if payload.lane not in LANES:
+        raise HTTPException(400, "Choose the Bench's analysis, Nextflow or both.")
+    if JOB_NEXTFLOW in LANES[payload.lane]:
+        problems = watcher.cfg.nextflow_problems()
+        if problems:
+            raise HTTPException(400, {"errors": problems})
+
     auto = watcher.cfg.auto_handoff if payload.auto_handoff is None else payload.auto_handoff
     res = watcher.queue_folders(
         payload.folders, rerun=payload.rerun,
         on_complete=_batch_handoff if auto else None, user=_user(request),
-        priority=payload.priority, redo=payload.redo)
+        priority=payload.priority, redo=payload.redo, lane=payload.lane)
     if res["queued"]:
         _audit(request, "queued for analysis" + (" again" if payload.rerun else "")
+               + {"standard": "", "nextflow": " with Nextflow", "both": " and with Nextflow"}[payload.lane]
                + (", every well from the beginning" if payload.redo else "")
                + (" as priority" if payload.priority else ""),
                _dates(q["path"] for q in res["queued"]))

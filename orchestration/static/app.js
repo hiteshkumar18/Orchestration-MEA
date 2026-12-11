@@ -1332,6 +1332,7 @@ function Progress({
 }
 function AddRecordings({
   projects,
+  cfg,
   toast,
   ask,
   onQueued
@@ -1344,6 +1345,9 @@ function AddRecordings({
   const [sel, setSel] = useState({});
   const [again, setAgain] = useState(false);
   const [prio, setPrio] = useState(false);
+  const [lane, setLane] = useState("standard");
+  const nfOn = !!cfg?.nextflow_enabled,
+    nfBad = (cfg?.nextflow_problems || []).join(" ");
   const [busy, setBusy] = useState(false);
   const [browse, setBrowse] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -1426,12 +1430,13 @@ function AddRecordings({
         body: JSON.stringify({
           folders: chosen,
           rerun: again,
-          priority: prio
+          priority: prio,
+          lane: nfOn ? lane : "standard"
         })
       });
       const n = new Set(r.queued.map(q => q.path)).size;
       const sk = (r.skipped || []).filter(x => x.job);
-      toast(`${n} date${n === 1 ? "" : "s"} added` + (prio ? " as priority" : ""), (prio ? "They go ahead of every regular date still waiting. " : "They will be analysed in order. ") + "Follow them under Progress." + (sk.length ? `\n\nNot added:\n` + sk.map(x => `${x.path.split("/").pop()}: ${x.reason}`).join("\n") : ""));
+      toast(`${n} date${n === 1 ? "" : "s"} added` + (prio ? " as priority" : "") + (nfOn && lane !== "standard" ? lane === "both" ? ", with Nextflow too" : " for Nextflow" : ""), (prio ? "They go ahead of every regular date still waiting. " : "They will be analysed in order. ") + "Follow them under Progress." + (sk.length ? `\n\nNot added:\n` + sk.map(x => `${x.path.split("/").pop()}: ${x.reason}`).join("\n") : ""));
       setSel({});
       setPrio(false);
       onQueued();
@@ -1625,7 +1630,23 @@ function AddRecordings({
     type: "checkbox",
     checked: again,
     onChange: e => setAgain(e.target.checked)
-  }), "Run ", chosenDone === 1 ? "it" : "them", " again anyway (otherwise ", chosenDone === 1 ? "it is" : "they are", " skipped)"))), React.createElement("label", {
+  }), "Run ", chosenDone === 1 ? "it" : "them", " again anyway (otherwise ", chosenDone === 1 ? "it is" : "they are", " skipped)"))), nfOn && React.createElement("label", {
+    className: "prio-pick",
+    title: nfBad || "The Bench’s own analysis, Varda’s Nextflow pipeline on the Network recordings, or both. Nextflow results go to their own folder."
+  }, "Pipeline ", React.createElement("select", {
+    className: "sel",
+    "aria-label": "Pipeline",
+    value: lane,
+    onChange: e => setLane(e.target.value)
+  }, React.createElement("option", {
+    value: "standard"
+  }, "MEA Bench"), React.createElement("option", {
+    value: "nextflow",
+    disabled: !!nfBad
+  }, "Nextflow (Varda)"), React.createElement("option", {
+    value: "both",
+    disabled: !!nfBad
+  }, "Both"))), React.createElement("label", {
     className: "prio-pick",
     title: "Priority dates are analysed before every regular date still waiting. Nothing already running is stopped."
   }, React.createElement("input", {
@@ -2570,7 +2591,43 @@ function ClusterSettings({
     icon: React.createElement(Check, {
       s: 17
     })
-  }, "Every computer is ready. Save settings to start using the cluster.")))))));
+  }, "Every computer is ready. Save settings to start using the cluster."))), React.createElement("div", {
+    style: {
+      marginTop: 22
+    }
+  }, React.createElement(Switch, {
+    id: "nf",
+    checked: !!cfg.nextflow_enabled,
+    onChange: v => setT("nextflow_enabled", v),
+    label: "Offer Varda\u2019s Nextflow pipeline for dates added by hand",
+    hint: "A second lane: Varda’s MEA-ephys pipeline (Maxwell conversion, Kilosort4 and every later stage) on the cluster, " + "with a whole computer and its graphics card booked for the date. Never for watched projects or old projects. " + "Its results go to their own folder, next to the Bench’s."
+  }), cfg.nextflow_enabled && React.createElement("div", {
+    className: "row2",
+    style: {
+      marginTop: 10
+    }
+  }, React.createElement("div", {
+    className: "f"
+  }, React.createElement("label", {
+    className: "f-l",
+    htmlFor: "cl-nfout"
+  }, "Nextflow results folder"), React.createElement("input", {
+    id: "cl-nfout",
+    className: "inp mono",
+    value: cfg.nextflow_output_dir || "",
+    onChange: e => setT("nextflow_output_dir", e.target.value)
+  }), React.createElement("span", {
+    className: "hint-s"
+  }, "Each date in <project>/<date>: every well\u2019s final bundle and Nextflow\u2019s own reports.")), num("nextflow_max_jobs", "Nextflow dates on the cluster at once", "Each holds a computer and its graphics card for hours.", 1, 3)), cfg.nextflow_enabled && (cfg.nextflow_problems || []).length > 0 && React.createElement("div", {
+    style: {
+      marginTop: 10
+    }
+  }, React.createElement(Callout, {
+    kind: "amber",
+    icon: React.createElement(Alert, {
+      s: 17
+    })
+  }, cfg.nextflow_problems.join(" "))))))));
 }
 function OldProjectsSettings({
   cfg,
@@ -3143,7 +3200,7 @@ const RUN_SAY = {
   detected: ["Found (test mode)", "wait"]
 };
 const runSay = st => RUN_SAY[st] || [st || "—", "wait"];
-const jobName = j => j === "activity" ? "Activity scan" : "Network analysis";
+const jobName = j => j === "activity" ? "Activity scan" : j === "nextflow" ? "Nextflow (Varda's pipeline)" : "Network analysis";
 const HEARTBEAT = /^running .+ · last log output .+ ago$/;
 const goRun = id => {
   if (id) location.hash = "run/" + id;
@@ -5078,6 +5135,11 @@ function App({
       slurm_hours: Number(cfg.slurm_hours) || 24,
       slurm_max_jobs: Number(cfg.slurm_max_jobs) || 1,
       slurm_gpu_node: cfg.slurm_gpu_node || ""
+    } : {}),
+    ...("nextflow_enabled" in cfg ? {
+      nextflow_enabled: !!cfg.nextflow_enabled,
+      nextflow_output_dir: cfg.nextflow_output_dir || "",
+      nextflow_max_jobs: Number(cfg.nextflow_max_jobs) || 1
     } : {})
   });
   const run_ = async (fn, ok, m) => {
@@ -5390,6 +5452,7 @@ function App({
     limits: status?.limits
   })), !runId && tab === "add" && React.createElement(AddRecordings, {
     projects: projects,
+    cfg: cfg,
     toast: toast,
     ask: ask,
     onQueued: () => {

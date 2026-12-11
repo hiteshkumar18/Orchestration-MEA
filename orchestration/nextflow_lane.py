@@ -217,7 +217,9 @@ case "$NODE" in
 {cases}  *) echo "MEA-BENCH: no settings for this computer ($NODE)"; exit {EXIT_NO_NODE_SETTINGS} ;;
 esac
 # The real path: the converter only takes files under the resolved folders it was given.
+mkdir -p {_q(scratch_root)}
 SCRATCH=$(readlink -f {_q(scratch_root)})
+[ -n "$SCRATCH" ] || {{ echo "MEA-BENCH: no scratch folder {scratch_root}"; exit {EXIT_SETUP}; }}
 W="$SCRATCH/$TOKEN"
 OUT={_q(results_root)}/"$TOKEN"
 SRC="$NAS"/{_q(nas_rel)}
