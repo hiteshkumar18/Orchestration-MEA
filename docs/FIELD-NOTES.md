@@ -232,6 +232,29 @@ two Network jobs at once. Four things went wrong. All are fixed.
   `kill_grace_seconds`, `max_poll_seconds`) to their defaults. A save now keeps
   them.
 
+### Restarts recorded running work as failed (2026-12-10)
+
+A deploy restart (`systemctl --user restart mea-bench`, KillMode=control-group)
+sends SIGTERM to the bench and to every child at the same moment. The job
+threads saw their children die before the bench knew it was stopping. Two
+activity scans were recorded "failed (signal 15)" and stayed so, a first-look
+build was recorded failed, and a standard report was lost with its export half
+made. uvicorn then waited for open page requests with no limit, and for that
+minute the bench went on starting new dates, until systemd killed it all.
+
+Now (`orchestration/lifecycle.py`): the signal handler marks the shutdown before
+anything else, nothing new starts, and each job ends its own process tree and
+leaves its record in flight. A child that fails while the bench is stopping
+(signal or exit code, e.g. 143) counts as cut short. The next start carries
+everything on: runs in their original batch, which still gets its report;
+standard reports from `<work>/pending_reports.json` (only the projects not
+made yet); first-look builds from their saved queue. A stop takes well under a
+second. Exports carry `.incomplete` until finished; one whose maker died is
+moved to `AI_HANDOFF/older/`. Staged results are marked `<date>.copy-back-pending`
+from staging until copied back, so a crash leaves them to be copied at the
+date's next run. KillMode=mixed would not do: the unit's main process is `sg`,
+which does not pass SIGTERM on to the bench. Tests: `tests/python/test_shutdown.py`.
+
 ---
 
 ## 4. Things that look like bugs and are not
@@ -376,7 +399,9 @@ marked it "interrupted", and resuming it would have started a second copy
 writing into the same wells. So the server, when it starts, stops any scope
 bound to its own service (`memguard.stop_orphans`) and logs "Stopped N analysis
 job(s) left running by the previous server". Scopes of other servers and other
-users are never touched.
+users are never touched. Since 2026-12-11 the server also ends its own jobs, scope
+or not, before it exits (see "Restarts recorded running work as failed"); this
+check remains for a server that was killed outright.
 
 The ceiling counts the file cache the job fills as well as its own memory. The
 kernel gives cache back before it kills anything, but **systemd-oomd does not

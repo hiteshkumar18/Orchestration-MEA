@@ -26,7 +26,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import shutil
+import socket
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -40,8 +42,78 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_SKILLS = HERE / "skills" / "skills.md"
 HANDOFF_DIRNAME = "AI_HANDOFF"
 
+# In an export while it is being made; gone once it is finished. An export that
+# still has it after its maker has died (a crash, a power loss, SIGKILL) is half
+# made, and would be taken for the date's newest export: put_aside_abandoned.
+INCOMPLETE = ".incomplete"
+
 NETWORK_FILES = ("network_results.json", "unit_stats.csv", "processing_info.json",
                  "bad_channels.json", "raster_burst_plot_60s.png")
+
+
+def _boot_id() -> str:
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return ""
+
+
+def _started(pid: int) -> Optional[str]:
+    """When this process started (clock ticks after boot): with the boot id, tells a
+    live maker from a later process that was given the same pid."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def mark_incomplete(hdir: Path) -> None:
+    me = {"host": socket.gethostname(), "boot": _boot_id(), "pid": os.getpid(),
+          "started": _started(os.getpid())}
+    tmp = hdir / (INCOMPLETE + ".tmp")
+    tmp.write_text(json.dumps(me))
+    tmp.replace(hdir / INCOMPLETE)
+
+
+def mark_complete(hdir: Path) -> None:
+    (hdir / INCOMPLETE).unlink(missing_ok=True)
+
+
+def _abandoned(hdir: Path) -> bool:
+    try:
+        who = json.loads((hdir / INCOMPLETE).read_text())
+        pid = int(who["pid"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False                       # cannot tell: left alone
+    if who.get("host") != socket.gethostname():
+        return False                       # another computer's, still being made perhaps
+    return who.get("boot") != _boot_id() or _started(pid) != who.get("started")
+
+
+def put_aside_abandoned(handoff_roots) -> list[Path]:
+    """Move exports whose maker died before finishing them into <AI_HANDOFF>/older/
+    (nothing is deleted). The folders moved."""
+    moved = []
+    for root in handoff_roots:
+        root = Path(root)
+        for marker in sorted(root.glob(f"*/{INCOMPLETE}")):
+            hdir = marker.parent
+            if not _abandoned(hdir):
+                continue
+            dest = root / "older" / hdir.name
+            n = 1
+            while dest.exists():
+                n += 1
+                dest = root / "older" / f"{hdir.name}_{n}"
+            try:
+                dest.parent.mkdir(exist_ok=True)
+                hdir.rename(dest)
+            except OSError as exc:
+                LOG.warning("Could not put aside the half-made export %s: %s", hdir, exc)
+                continue
+            LOG.warning("Put aside a half-made export (its maker died): %s -> %s", hdir, dest)
+            moved.append(dest)
+    return moved
 
 
 def _within(child: Path, parent: Path) -> bool:

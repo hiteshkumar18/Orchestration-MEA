@@ -22,7 +22,8 @@ through the links; nothing under them is ever written.
 
 What the bench knows about each project is kept in <work>/first_look/state.json.
 A request that was waiting or being built when the bench stopped is asked for
-again when it starts, since a rerun is safe.
+again when it starts, since a rerun is safe. A build the bench ends because it is
+shutting down is left "running" for exactly that, never recorded as failed.
 """
 from __future__ import annotations
 
@@ -36,10 +37,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+import lifecycle
+
 LOG = logging.getLogger("mea.first_look")
 
 EXIT_INPUT_PROBLEM = 2
 TIMEOUT_SECONDS = 2 * 3600
+# The report's own location settings. Taken from its configuration file only: the
+# bench's environment holds some of them (MEA_REPO), and the report lets the
+# environment win, so a stray value would send it somewhere else.
+REPORT_SETTINGS = ("BENCH_RESULTS_ROOT", "REPORTS_ROOT", "RUN_TAGS_FILE", "REPORT_DESIGN",
+                   "FIGURE_STYLE_REPO", "RASTER_WINDOWS_FILE", "MEA_REPO", "PER_ELECTRODE_ROOT",
+                   "BURST_ARCHIVE", "RAW_DATA_ROOT", "MASTER_SHEET")
 
 
 def _now() -> str:
@@ -134,6 +143,13 @@ class FirstLook:
         self._start()
         return result
 
+    def kick(self) -> None:
+        """Build what is waiting: after the reports are switched on again."""
+        with self._lock:
+            waiting = bool(self._queue)
+        if waiting:
+            self._start()
+
     def snapshot(self) -> dict[str, dict]:
         with self._lock:
             return {name: dict(e) for name, e in self._projects.items()}
@@ -158,7 +174,7 @@ class FirstLook:
     def _work(self) -> None:
         while True:
             with self._lock:
-                if not self._queue:
+                if not self._queue or lifecycle.SHUTDOWN.is_set():
                     self._thread = None
                     return
                 project = self._queue.pop(0)
@@ -170,6 +186,12 @@ class FirstLook:
             LOG.info("First-look report for %s: building", project)
             try:
                 result = self._build(project)
+            except lifecycle.ShutdownCut:
+                # Left "running": the next start asks for it again.
+                LOG.warning("First-look report for %s: left for the next start", project)
+                with self._lock:
+                    self._thread = None
+                return
             except Exception as exc:  # noqa: BLE001 — the queue must go on
                 LOG.exception("First-look report for %s", project)
                 result = {"state": "failed", "error": f"The bench could not start it: {exc}"}
@@ -192,7 +214,8 @@ class FirstLook:
         if errs:
             return {"state": "failed", "error": " ".join(errs)}
         self.logs.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, MPLCONFIGDIR=str(self.folder / "mpl"))
+        env = {k: v for k, v in os.environ.items() if k not in REPORT_SETTINGS}
+        env["MPLCONFIGDIR"] = str(self.folder / "mpl")
         if cfg.first_look_python:
             env["REPORT_PYTHON"] = cfg.first_look_python
         root = self.raw_root(project)
@@ -201,27 +224,27 @@ class FirstLook:
         cmd = ["bash", "run.sh", "all", project, "--config", cfg.first_look_config]
         t0 = time.time()
         try:
-            r = subprocess.run(cmd, cwd=cfg.first_look_dir, env=env, stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+            # Its own process group, ended with the bench (lifecycle.ShutdownCut).
+            rc, out, err = lifecycle.run(cmd, cwd=cfg.first_look_dir, env=env, timeout=TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired as exc:
             self._write_log(project, cmd, cfg.first_look_dir, exc.stdout, exc.stderr, "stopped")
             return {"state": "failed", "error": f"Stopped after {TIMEOUT_SECONDS // 3600} hours."}
         seconds = round(time.time() - t0)
-        self._write_log(project, cmd, cfg.first_look_dir, r.stdout, r.stderr, r.returncode)
-        if r.returncode == 0:
-            lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+        self._write_log(project, cmd, cfg.first_look_dir, out, err, rc)
+        if rc == 0:
+            lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
             report = lines[-1] if lines else ""
             if report.startswith("/") and Path(report).is_file():
                 return {"state": "done", "report": report, "exit": 0, "seconds": seconds}
             return {"state": "failed", "exit": 0, "seconds": seconds,
                     "error": "It finished but did not end with the path to report.html."}
-        tail = [ln.strip() for ln in (r.stderr or r.stdout).splitlines() if ln.strip()][-3:]
+        tail = [ln.strip() for ln in (err or out).splitlines() if ln.strip()][-3:]
         why = " / ".join(tail) or "no message"
-        if r.returncode == EXIT_INPUT_PROBLEM:
+        if rc == EXIT_INPUT_PROBLEM:
             return {"state": "failed", "exit": 2, "seconds": seconds,
                     "error": f"Configuration or input problem: {why}"}
-        return {"state": "failed", "exit": r.returncode, "seconds": seconds,
-                "error": f"Stopped with exit code {r.returncode}: {why}"}
+        return {"state": "failed", "exit": rc, "seconds": seconds,
+                "error": f"Stopped with exit code {rc}: {why}"}
 
     def raw_root(self, project: str) -> Optional[Path]:
         """This project's own RAW_DATA_ROOT: links to the date folders the bench analysed.

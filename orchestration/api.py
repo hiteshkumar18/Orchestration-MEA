@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import logging
 import os
 import re
@@ -43,11 +44,12 @@ import socket
 import sys
 import threading
 import time
+import uuid
 from collections import deque
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
@@ -71,6 +73,7 @@ from watcher import (  # noqa: E402
 import handoff  # noqa: E402
 import backfill  # noqa: E402
 import first_look  # noqa: E402
+import lifecycle  # noqa: E402
 from accounts import Accounts  # noqa: E402
 
 LOG = logging.getLogger("mea.api")
@@ -1604,7 +1607,6 @@ def _build_package(pdir: Path, dates: Optional[list[str]], requirements: str,
                    label: str = "") -> dict:
     """Run the standard report for one project, then write PROMPT.md into it."""
     import json as _json
-    import subprocess
     cfg = get_watcher().cfg
     cmd = [cfg.resolve_driver_python(), str(REPORT_SCRIPT), "--project-dir", str(pdir)]
     # Dates named by a finished batch are reported as they are, even if one of
@@ -1616,14 +1618,13 @@ def _build_package(pdir: Path, dates: Optional[list[str]], requirements: str,
         req = WORK_DIR / "report_requirements.txt"
         req.write_text(requirements)
         cmd += ["--requirements", f"@{req}"]
-    r = subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ), timeout=6 * 3600)
-    out = r.stdout
+    rc, out, err = lifecycle.run(cmd, env=dict(os.environ), timeout=6 * 3600)
     i = out.rfind("\n{")
     blob = out[i + 1:] if i >= 0 else (out if out.startswith("{") else "")
     try:
         res = _json.loads(blob)
     except ValueError:
-        tail = (r.stderr or r.stdout).strip().splitlines()[-3:]
+        tail = (err or out).strip().splitlines()[-3:]
         raise RuntimeError(f"{pdir.name}: the report could not be made — " + " / ".join(tail))
     failed = [d for d, ok in (res.get("built") or {}).items() if not ok]
     if failed:
@@ -1649,11 +1650,16 @@ def _build_package(pdir: Path, dates: Optional[list[str]], requirements: str,
 
 
 def _make_handoff(folders: Optional[list[str]] = None, label: str = "",
-                  requirements: Optional[str] = None) -> dict:
+                  requirements: Optional[str] = None, skip: Optional[set[str]] = None,
+                  on_project: Optional[Callable[[str], None]] = None) -> dict:
     """Build the standard report and a Claude package for these input folders
-    (every finished date of every project, if None). One package per project."""
+    (every finished date of every project, if None). One package per project.
+    Projects named in `skip` were made already; `on_project` hears of each one made."""
     cfg = get_watcher().cfg
     plan = _report_projects(folders)
+    plan = {p: d for p, d in plan.items() if p.name not in (skip or ())}
+    if not plan:          # all made before a restart; only the record was left
+        return {"packages": [], "errors": [], "network_wells": 0, "activity_runs": 0}
     req = cfg.ai_requirements if requirements is None else requirements
     with HANDOFF_BUILD:
         with HANDOFF_LOCK:
@@ -1665,7 +1671,11 @@ def _make_handoff(folders: Optional[list[str]] = None, label: str = "",
             try:
                 packages.append(_build_package(pdir, dates, req, label))
                 LOG.info("Report ready for %s: %s", pdir.name, packages[-1]["report"])
+                if on_project:
+                    on_project(pdir.name)
                 _first_look_after_export(pdir.name)
+            except lifecycle.ShutdownCut:
+                raise
             except Exception as exc:  # noqa: BLE001
                 LOG.error("Report for %s failed: %s", pdir.name, exc)
                 errors.append(str(exc))
@@ -1681,25 +1691,99 @@ def _make_handoff(folders: Optional[list[str]] = None, label: str = "",
     return res
 
 
+_pending_lock = threading.Lock()
+
+
+def _pending_path() -> Path:
+    return WORK_DIR / "pending_reports.json"
+
+
+def _pending_read() -> dict[str, dict]:
+    """Reports asked for and not made yet: id -> {"folders": [...] or None (every
+    date), "label": "...", "done": [projects already made]}."""
+    try:
+        data = json.loads(_pending_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    ok = {}
+    for k, v in data.items():
+        if not isinstance(v, dict):
+            continue
+        folders = v.get("folders")
+        if folders is not None and not (isinstance(folders, list) and folders
+                                        and all(isinstance(f, str) for f in folders)):
+            continue
+        done = v.get("done")
+        ok[k] = {"folders": folders, "label": str(v.get("label") or ""),
+                 "done": [d for d in done if isinstance(d, str)] if isinstance(done, list) else []}
+    return ok
+
+
+def _pending_edit(change: Callable[[dict], None]) -> None:
+    """Best effort: a list that cannot be written (a full disk) must not stop the
+    report itself; only a restart then could lose it, as before the list."""
+    with _pending_lock:
+        try:
+            data = _pending_read()
+            change(data)
+            tmp = _pending_path().with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2))
+            tmp.replace(_pending_path())
+        except OSError as exc:
+            LOG.warning("Could not update %s: %s", _pending_path(), exc)
+
+
+def _report_folders(folders: Optional[list[str]], what: str, label: str = "",
+                    rid: Optional[str] = None) -> None:
+    """Make the standard report for these folders. Kept in pending_reports.json
+    until it is made, or fails on its own, with each project noted as it is
+    made: a restart cannot lose it, and the next start makes only what is
+    left (_resume_pending_reports)."""
+    if rid is None:
+        rid = uuid.uuid4().hex
+        _pending_edit(lambda d: d.__setitem__(rid, {"folders": folders, "label": label, "done": []}))
+
+    def made(project: str) -> None:
+        _pending_edit(lambda d: d[rid]["done"].append(project) if rid in d else None)
+
+    try:
+        skip = set(_pending_read().get(rid, {}).get("done", []))
+        res = _make_handoff(folders, label=label, skip=skip, on_project=made)
+        if res.get("packages"):
+            LOG.info("%s: report and Claude package ready — %s", what, res.get("prompt"))
+    except lifecycle.ShutdownCut:
+        LOG.warning("%s: report left for the next start", what)
+        return
+    except Exception:  # noqa: BLE001
+        LOG.exception("%s: could not make the report", what)
+    _pending_edit(lambda d: d.pop(rid, None))
+
+
+def _resume_pending_reports() -> None:
+    seen = set()
+    for rid, e in _pending_read().items():
+        same = (tuple(e["folders"] or ()), e["label"])
+        if same in seen:          # asked for twice: made once
+            _pending_edit(lambda d: d.pop(rid, None))
+            continue
+        seen.add(same)
+        names = ", ".join(Path(f).name for f in e["folders"]) if e["folders"] else "every date"
+        _report_folders(e["folders"], f"{names} (carried on after a restart)", e["label"], rid)
+
+
 def _batch_handoff(batch: dict) -> None:
     """Report a finished batch. Runs on its own thread."""
     folders = sorted({k.split("::")[0] for k in batch.get("keys", [])})
-    try:
-        res = _make_handoff(folders)
-        LOG.info("Batch %s: report and Claude package ready — %s", batch["id"], res["prompt"])
-    except Exception:  # noqa: BLE001
-        LOG.exception("Batch %s: could not make the report", batch["id"])
+    _report_folders(folders, f"Batch {batch['id']}")
 
 
 def _date_handoff(folder: str) -> None:
     """Report a date the watcher analysed on its own (not part of a batch)."""
     if not get_watcher().cfg.auto_handoff:
         return
-    try:
-        res = _make_handoff([folder])
-        LOG.info("%s: report and Claude package ready — %s", Path(folder).name, res["prompt"])
-    except Exception:  # noqa: BLE001
-        LOG.exception("%s: could not make the report", Path(folder).name)
+    _report_folders([folder], Path(folder).name)
 
 
 @app.post("/api/queue/inspect")
@@ -1793,10 +1877,8 @@ def api_handoff(payload: HandoffPayload, request: Request):
         raise HTTPException(409, "A report is already being made. Wait for it to finish.")
 
     def run():
-        try:
-            _make_handoff(folders, label=label)
-        except Exception:  # noqa: BLE001 — recorded in LAST_HANDOFF
-            LOG.exception("Report package failed")
+        # Failures are recorded in LAST_HANDOFF; a restart carries it on.
+        _report_folders(folders, "Report asked for on the page", label=label)
     with HANDOFF_LOCK:
         LAST_HANDOFF.clear()
         LAST_HANDOFF.update({"state": "running", "started": time.time(), "label": label})
@@ -1990,6 +2072,8 @@ def api_first_look_settings(payload: FirstLookSettings, request: Request):
     for k in ("first_look", "first_look_dir", "first_look_config", "first_look_python"):
         setattr(cfg, k, getattr(trial, k))
     cfg.save(CONFIG_PATH)
+    if cfg.first_look:
+        get_first_look().kick()
     _audit(request, "saved the first-look report settings",
            f"{'on' if cfg.first_look else 'off'}" + (f" — {cfg.first_look_dir}" if cfg.first_look_dir else ""))
     return api_first_look()
@@ -2103,9 +2187,24 @@ def index():
 
 def _resume_after_restart() -> None:
     try:
-        get_watcher().resume_interrupted()
+        get_watcher().resume_interrupted(report=_batch_handoff)
     except Exception:  # noqa: BLE001 — the server runs on; Resume is still there
         LOG.exception("Could not carry on the runs the restart cut short")
+    try:
+        out = get_watcher().cfg.output_dir
+        if out:
+            handoff.put_aside_abandoned(Path(out).glob(f"*/{handoff.HANDOFF_DIRNAME}"))
+    except Exception:  # noqa: BLE001
+        LOG.exception("Could not check for half-made exports")
+    try:
+        _resume_pending_reports()
+    except Exception:  # noqa: BLE001
+        LOG.exception("Could not make the reports a restart left")
+    try:
+        if get_watcher().cfg.first_look:
+            get_first_look()   # its saved queue starts building again
+    except Exception:  # noqa: BLE001
+        LOG.exception("Could not start the first-look queue")
 
 
 def main() -> None:
@@ -2170,8 +2269,29 @@ def main() -> None:
     # would (cluster jobs are followed again by the watcher itself).
     threading.Thread(target=_resume_after_restart, name="mea-resume", daemon=True).start()
 
+    import asyncio
     import uvicorn
-    uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
+
+    class BenchServer(uvicorn.Server):
+        # The shutdown is known the moment the signal arrives, before any child
+        # can be seen to end: a job ended by it is then carried on, not failed.
+        def handle_exit(self, sig, frame):
+            lifecycle.begin_shutdown(f"signal {sig}")
+            super().handle_exit(sig, frame)
+
+        async def shutdown(self, sockets=None):
+            # The jobs end themselves once they see the shutdown (within seconds);
+            # waited for alongside the open requests, well inside systemd's 60 s.
+            children = asyncio.create_task(asyncio.to_thread(lifecycle.wait_for_children, 40))
+            await super().shutdown(sockets)
+            left = await children
+            if left:
+                LOG.warning("Stopping with child processes still running: %s", left)
+
+    # A page left open holds a request; without a limit the bench waited on it
+    # until systemd killed everything a minute later, still starting new jobs.
+    BenchServer(uvicorn.Config(app, host=a.host, port=a.port, log_level="warning",
+                               timeout_graceful_shutdown=5)).run()
 
 
 if __name__ == "__main__":

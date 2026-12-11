@@ -42,6 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+import lifecycle
 import tabular
 from watcher import JOB_ACTIVITY, JOB_NETWORK, Watcher, find_recordings, path_is_within
 
@@ -535,6 +536,8 @@ class Feeder:
     def blocked(self, w: Watcher) -> Optional[str]:
         """Why no old date may start now, in words for the page; None if one may."""
         cfg = w.cfg
+        if lifecycle.SHUTDOWN.is_set():
+            return "the bench is shutting down"
         if self.paused_by:
             return f"paused by {self.paused_by}"
         if cfg.dry_run:
