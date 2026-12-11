@@ -119,6 +119,13 @@ a{color:inherit}
 .btn.ghost{background:transparent;border-color:transparent;color:var(--ink-2)}
 .btn.ghost:hover{background:var(--panel-2);color:var(--ink)}
 .btn.sm{height:30px;padding:0 11px;font-size:13px}
+/* First look: a calm companion to Report in the "done" teal, with an arrow that opens it */
+.btn.tint{background:var(--ok-soft);border-color:color-mix(in oklch,var(--ok) 28%,transparent);color:var(--ok-ink)}
+.btn.tint svg{color:var(--ok)}
+.btn.tint:hover{background:color-mix(in oklch,var(--ok-soft) 70%,var(--ok) 18%);border-color:color-mix(in oklch,var(--ok) 55%,transparent)}
+.btn .arrow{display:inline-flex;opacity:.7;transition:transform var(--dur-micro),opacity var(--dur-micro)}
+.btn:hover .arrow{opacity:1;transform:translate(1px,-1px)}
+@media (prefers-reduced-motion:reduce){.btn .arrow{transition:none}.btn:hover .arrow{transform:none}}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .tile:focus-within{outline:2px solid var(--focus);outline-offset:2px}
 

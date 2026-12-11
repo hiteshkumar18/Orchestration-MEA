@@ -195,6 +195,27 @@ const Ext = p => React.createElement(I, _extends({}, p, {
     d: "M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"
   }))
 }));
+const Layers = p => React.createElement(I, _extends({}, p, {
+  d: React.createElement(React.Fragment, null, React.createElement("polygon", {
+    points: "12 3 21 7.5 12 12 3 7.5 12 3"
+  }), React.createElement("polyline", {
+    points: "3 12 12 16.5 21 12"
+  }), React.createElement("polyline", {
+    points: "3 16.5 12 21 21 16.5"
+  }))
+}));
+const ArrowUR = p => React.createElement("span", {
+  className: "arrow"
+}, React.createElement(I, _extends({}, p, {
+  d: React.createElement(React.Fragment, null, React.createElement("line", {
+    x1: "7",
+    y1: "17",
+    x2: "17",
+    y2: "7"
+  }), React.createElement("polyline", {
+    points: "8 7 17 7 17 16"
+  }))
+})));
 function ThemeSwitch() {
   const sys = () => {
     try {
@@ -1645,13 +1666,15 @@ function FirstLookLine({
   }), " ", what), React.createElement("div", {
     className: "acts"
   }, r?.url && React.createElement("a", {
-    className: "btn ink sm",
+    className: "btn tint sm",
     target: "_blank",
     rel: "noopener",
     href: r.url
-  }, React.createElement(Ext, {
+  }, React.createElement(Layers, {
     s: 14
-  }), " Open report"), enabled && React.createElement("button", {
+  }), " Open first look ", React.createElement(ArrowUR, {
+    s: 12
+  })), enabled && React.createElement("button", {
     className: "btn sm",
     disabled: busy,
     onClick: onBuild
@@ -3653,14 +3676,16 @@ function FirstLookLink({
 }) {
   const url = useContext(FirstLookCtx)[project];
   return url ? React.createElement("a", {
-    className: "btn sm",
+    className: "btn tint sm",
     href: url,
     target: "_blank",
     rel: "noopener",
     title: "The first-look report for the whole project"
-  }, React.createElement(Ext, {
-    s: 13
-  }), " First look") : null;
+  }, React.createElement(Layers, {
+    s: 14
+  }), " First look ", React.createElement(ArrowUR, {
+    s: 12
+  })) : null;
 }
 function FirstLookRep({
   project

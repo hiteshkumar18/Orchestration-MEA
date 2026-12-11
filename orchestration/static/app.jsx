@@ -25,6 +25,9 @@ const Folder=p=><I {...p} d={<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2
 const Alert=p=><I {...p} d={<><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13.5"/><line x1="12" y1="17.2" x2="12.01" y2="17.2"/></>}/>;
 const Info =p=><I {...p} d={<><circle cx="12" cy="12" r="9.5"/><line x1="12" y1="16.5" x2="12" y2="11.5"/><line x1="12" y1="7.8" x2="12.01" y2="7.8"/></>}/>;
 const Ext  =p=><I {...p} d={<><path d="M14 4h6v6"/><line x1="20" y1="4" x2="11" y2="13"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></>}/>;
+// The first-look report covers every date of a project: stacked layers, and an arrow that opens it.
+const Layers=p=><I {...p} d={<><polygon points="12 3 21 7.5 12 12 3 7.5 12 3"/><polyline points="3 12 12 16.5 21 12"/><polyline points="3 16.5 12 21 21 16.5"/></>}/>;
+const ArrowUR=p=><span className="arrow"><I {...p} d={<><line x1="7" y1="17" x2="17" y2="7"/><polyline points="8 7 17 7 17 16"/></>}/></span>;
 
 // Light (default) or dark screen. Follows the computer until someone picks one;
 // the pick is remembered in this browser only.
@@ -699,7 +702,7 @@ function FirstLookLine({r,enabled,onBuild}){
     <div><div className="d-big name">First look</div><div className="d-code">whole project · every date</div></div>
     <div className="hint" style={st==="failed"?{color:"var(--red)"}:null}>{busy&&<span className="spin"/>} {what}</div>
     <div className="acts">
-      {r?.url&&<a className="btn ink sm" target="_blank" rel="noopener" href={r.url}><Ext s={14}/> Open report</a>}
+      {r?.url&&<a className="btn tint sm" target="_blank" rel="noopener" href={r.url}><Layers s={14}/> Open first look <ArrowUR s={12}/></a>}
       {enabled&&<button className="btn sm" disabled={busy} onClick={onBuild}><Play s={11}/> {st==="done"?"Rebuild":"Build now"}</button>}
     </div></div>);
 }
@@ -1415,8 +1418,8 @@ function SheetProjects({user,toast,onChange,reports}){
 const FirstLookCtx=createContext({});
 function FirstLookLink({project}){
   const url=useContext(FirstLookCtx)[project];
-  return url?<a className="btn sm" href={url} target="_blank" rel="noopener"
-                title="The first-look report for the whole project"><Ext s={13}/> First look</a>:null;
+  return url?<a className="btn tint sm" href={url} target="_blank" rel="noopener"
+                title="The first-look report for the whole project"><Layers s={14}/> First look <ArrowUR s={12}/></a>:null;
 }
 
 // In a project's list of reports: its first-look report, once it is built.
