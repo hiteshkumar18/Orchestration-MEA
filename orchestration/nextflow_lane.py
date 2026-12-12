@@ -67,11 +67,16 @@ def resources(cpus: int, mem_gb: int) -> dict:
 
 
 def spec(*, project: str, date: str, recordings: list[dict], cpus: int, mem_gb: int,
-         ks4_image: str, stage_args: list[str]) -> dict:
+         ks4_image: str, stage_args: list[str], ks4_params: str = "scripts/params_no_motion.json",
+         ks4_batch_size: int | None = None) -> dict:
     """What one job analyses and how. `recordings`: [{"rel", "wells"}], `rel`
-    under the date folder, `wells` None for every well in the file."""
+    under the date folder, `wells` None for every well in the file.
+    `ks4_params`: Kilosort4's settings in the pipeline checkout; the job passes
+    them as --params_file, with batch_size replaced when `ks4_batch_size` is set
+    (the same on every computer, so a result never depends on which sorted it)."""
     return {"project": project, "date": date, "run_id": unit_name(project, date),
             "recordings": recordings, "stage_args": list(stage_args),
+            "ks4": {"params": ks4_params, "batch_size": ks4_batch_size},
             "science": {"container_images": {"ks4": ks4_image},
                         "process_resources": resources(cpus, mem_gb)}}
 
@@ -86,6 +91,7 @@ import h5py
 
 spec = json.loads(Path(sys.argv[1]).read_text())
 data, conv = Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve()
+repo = Path(sys.argv[4]) if len(sys.argv) > 4 else None
 
 
 def unit_name(*parts):
@@ -127,6 +133,18 @@ if not units:
     "settings": {}, "output_uri": str(conv / "results"), "run_id": spec["run_id"],
     "step_id": "convert"}, indent=2))
 (conv / "science.json").write_text(json.dumps(spec["science"], indent=2))
+ks4 = spec.get("ks4") or {}
+if ks4.get("params") and repo is not None:
+    try:
+        params = json.loads((repo / ks4["params"]).read_text())
+    except (OSError, ValueError) as exc:
+        print("MEA-BENCH: cannot read the Kilosort4 settings", repo / ks4["params"], "-", exc)
+        sys.exit(4)
+    if ks4.get("batch_size"):
+        params["spikesorting"]["kilosort4"]["sorter"]["batch_size"] = int(ks4["batch_size"])
+    (conv / "params.json").write_text(json.dumps(params, indent=2))
+    print("MEA-BENCH Kilosort4 settings:", ks4["params"],
+          "batch_size", params["spikesorting"]["kilosort4"]["sorter"].get("batch_size"))
 print("MEA-BENCH units:", len(units), " ".join(units))
 '''
 
@@ -248,7 +266,8 @@ for rel in {recs}; do
   cp -- "$SRC/$rel" "$W/data/$rel" || {{ echo "MEA-BENCH: could not copy $SRC/$rel"; finish {EXIT_COPY_INPUT}; }}
 done
 echo "MEA-BENCH recordings copied to $NODE:$W"
-"$PY" "$W/.lane/prepare.py" "$W/spec.json" "$W/data" "$W/conversion" || finish {EXIT_NO_WELLS}
+"$PY" "$W/.lane/prepare.py" "$W/spec.json" "$W/data" "$W/conversion" "$MEA_REPO"
+case $? in 0) ;; 3) finish {EXIT_NO_WELLS} ;; *) finish {EXIT_SETUP} ;; esac
 
 # Something every few minutes, so a long quiet step is not taken for a stuck job.
 # In its own process group: ending it must end its sleep too, which holds the log open.
@@ -277,6 +296,7 @@ if [ $rc = 0 ]; then
   UNITS="$W/conversion/results/bridge/$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$W/spec.json")/convert/units.json"
   cd "$MEA_REPO"
   mapfile -t STAGE_ARGS < <("$PY" -c 'import json,sys; print("\\n".join(json.load(open(sys.argv[1]))["stage_args"]), end="")' "$W/spec.json")
+  [ -f "$W/conversion/params.json" ] && STAGE_ARGS+=(--params_file "$W/conversion/params.json")
   run_nf science -C "$W/.lane/bench.config" run pipeline/main_stages.nf \\
     -params-file "$W/conversion/science.json" --stage all --units_file "$UNITS" \\
     "${{STAGE_ARGS[@]}}" --results_path "$W/results" -work-dir "$W/work" \\

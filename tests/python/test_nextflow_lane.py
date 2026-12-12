@@ -84,6 +84,9 @@ class LaneTest(unittest.TestCase):
             f.chmod(0o755)
         self.nf_root = self.root / "cluster" / "nextflow"
         (self.nf_root / "repo" / "pipeline").mkdir(parents=True)
+        (self.nf_root / "repo" / "scripts").mkdir()
+        (self.nf_root / "repo" / "scripts" / "params_no_motion.json").write_text(json.dumps(
+            {"spikesorting": {"kilosort4": {"sorter": {"batch_size": 60000, "nblocks": 5}}}}))
         (self.nf_root / "mea_env.sh").write_text(
             f'export MEA_REPO={self.nf_root / "repo"}\nexport PATH={bin_}:$PATH\n')
         self.calls = self.root / "calls.jsonl"
@@ -94,13 +97,14 @@ class LaneTest(unittest.TestCase):
             self.env.pop(k, None)
         self.before = sorted((str(p), p.stat().st_mtime_ns) for p in self.nas.rglob("*"))
 
-    def job(self, token="P-260901-abc", wells=None, heartbeat_s=600, stage_args=("--n_jobs", "8")):
+    def job(self, token="P-260901-abc", wells=None, heartbeat_s=600, stage_args=("--n_jobs", "8"),
+            batch=25000):
         out = self.shared / token
         out.mkdir(parents=True)
         spec = nextflow_lane.spec(project="P", date="260901",
                                   recordings=[{"rel": r, "wells": wells} for r in self.rels],
                                   cpus=16, mem_gb=32, ks4_image="/images/ks4.sif",
-                                  stage_args=list(stage_args))
+                                  stage_args=list(stage_args), ks4_batch_size=batch)
         nextflow_lane.write_lane_files(out, job_spec=spec, scratch_root=str(self.scratch), token=token,
                                        nextflow_root=str(self.nf_root), need_mib=12288, wait_s=5)
         script = nextflow_lane.job_script(
@@ -140,6 +144,23 @@ class LaneTest(unittest.TestCase):
         self.assertEqual(science[science.index("--stage") + 1], "all")
         self.assertEqual(science[science.index("--n_jobs") + 1], "8")
         self.assertEqual(science[science.index("-C") + 1].rsplit("/", 1)[-1], "bench.config")
+        self.assertTrue(science[science.index("--params_file") + 1].endswith("/conversion/params.json"))
+        self.assertIn("Kilosort4 settings: scripts/params_no_motion.json batch_size 25000", r.stdout)
+
+    def test_kilosort4_gets_the_batch_size_and_keeps_the_rest(self):
+        out, script = self.job()
+        r = self.run_job(script.replace('cat "$W/lane.log"', 'cp "$W/conversion/params.json" "$OUT/seen.json"; cat "$W/lane.log"'))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads((out / "seen.json").read_text()),
+                         {"spikesorting": {"kilosort4": {"sorter": {"batch_size": 25000, "nblocks": 5}}}})
+
+    def test_without_its_kilosort4_settings_it_stops_and_says_so(self):
+        (self.nf_root / "repo" / "scripts" / "params_no_motion.json").unlink()
+        out, script = self.job()
+        r = self.run_job(script)
+        self.assertEqual((out / "exit_code").read_text().strip(), str(nextflow_lane.EXIT_SETUP), r.stdout)
+        self.assertIn("params_no_motion.json", r.stdout)
+        self.assertEqual(self.calls_made(), [])
 
     def test_the_converter_gets_every_well_and_the_chosen_ones(self):
         out, script = self.job(wells=["well001"])

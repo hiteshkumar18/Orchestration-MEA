@@ -206,21 +206,25 @@ class JobConfig:
     # Nextflow jobs at once: each holds a GPU computer for hours. All three
     # computers (the user, 2026-12-11).
     nextflow_max_jobs: int = 3
-    # Kilosort4 on a whole MaxTwo well needs more than a 12 GB card (it ran out
-    # on labtower2's RTX 3060 with 11.7 GB free, 2026-12-11): the 5090. Blank
-    # for any computer, once Kilosort4's settings fit 12 GB.
-    nextflow_node: str = "benshalom-labtower1"
+    # One computer for every Nextflow job, or blank for any of them. Kilosort4
+    # fits the 12 GB cards with nextflow_ks4_batch_size.
+    nextflow_node: str = ""
     # Kilosort4 waits for this much free GPU memory (labtower1's GPU is shared
-    # with work outside Slurm), at most nextflow_gpu_wait_minutes. On a whole
-    # MaxTwo well it ran out of memory with 9 GB free on the 5090 and with
-    # 11.7 GB free on a 3060.
-    nextflow_gpu_free_gb: int = 16
+    # with work outside Slurm), at most nextflow_gpu_wait_minutes. An idle
+    # 12 GB card shows a little under 12 free.
+    nextflow_gpu_free_gb: int = 10
     nextflow_gpu_wait_minutes: int = 120
     # The stages' scientific settings (main_stages.nf), as in Varda's
     # README_LOCAL.md example run; to be confirmed with her.
     nextflow_stage_args: list = field(default_factory=lambda: [
-        "--preprocessing_args=--motion skip --denoising cmr", "--torch_device", "cuda",
-        "--params_file", "scripts/params_no_motion.json"])
+        "--preprocessing_args=--motion skip --denoising cmr", "--torch_device", "cuda"])
+    # Kilosort4's settings (in the pipeline checkout), passed as --params_file,
+    # with batch_size replaced, the same on every computer. Varda's 60000 does
+    # not fit a 12 GB card on a whole MaxTwo well; 25000 does, and agrees with
+    # it at a median 0.92 per unit (same well, 2026-12-11/12). The same
+    # settings on the 5090 and a 3060 agree at 0.96.
+    nextflow_ks4_params: str = "scripts/params_no_motion.json"
+    nextflow_ks4_batch_size: int = 25000
 
     # Pause after a job releases its slot, before the next queued job starts.
     # CUDA memory is not always returned the instant a process exits, so a
@@ -3863,7 +3867,8 @@ class Watcher:
                 recordings=[{"rel": u["rel"], "wells": [u["well"]] if u["well"] else None}],
                 cpus=cfg.nextflow_cpus, mem_gb=cfg.nextflow_mem_gb,
                 ks4_image=str(Path(cfg.nextflow_root) / "containers" / "mea-ephys-kilosort4-cuda128.sif"),
-                stage_args=[*cfg.nextflow_stage_args, "--n_jobs", str(max(1, cfg.nextflow_cpus // 2))])
+                stage_args=[*cfg.nextflow_stage_args, "--n_jobs", str(max(1, cfg.nextflow_cpus // 2))],
+                ks4_params=cfg.nextflow_ks4_params, ks4_batch_size=cfg.nextflow_ks4_batch_size or None)
             spec["run_id"] = unit
             nextflow_lane.write_lane_files(
                 out, job_spec=spec, scratch_root=cfg.slurm_scratch_dir, token=token,

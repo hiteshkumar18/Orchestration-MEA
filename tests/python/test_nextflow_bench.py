@@ -30,6 +30,9 @@ class NextflowBench(Base):
         (bin_ / "nextflow").chmod(0o755)
         self.nf_root = self.root / "mea-cluster" / "nextflow"
         (self.nf_root / "repo" / "pipeline").mkdir(parents=True)
+        (self.nf_root / "repo" / "scripts").mkdir()
+        (self.nf_root / "repo" / "scripts" / "params_no_motion.json").write_text(json.dumps(
+            {"spikesorting": {"kilosort4": {"sorter": {"batch_size": 60000}}}}))
         (self.nf_root / "mea_env.sh").write_text(
             f'export MEA_REPO={self.nf_root / "repo"}\nexport PATH={bin_}:$PATH\n')
         self.calls = self.root / "nf-calls.jsonl"
@@ -87,6 +90,7 @@ class NextflowBench(Base):
         for unit in (self.W0, self.W1):
             text = log.with_name(f"{log.stem}.{unit}.log").read_text()
             self.assertIn("lane=nextflow", text)
+            self.assertIn("batch_size 25000", text)
             self.assertIn(f"MEA-BENCH units: 1 {unit}", text)
             self.assertIn("results copied and checked", text)
         self.assertEqual(list(self.shared.iterdir()), [], "shared job folders deleted")
