@@ -11,13 +11,20 @@ on, which needs the cluster.
 
 ## What a Nextflow date does
 
-One Slurm job per date (`orchestration/nextflow_lane.py`), on any cluster computer,
-with its GPU booked:
+A well takes hours (Varda's checks at every stage: on 2026-12-11, packaging 31 min
+and its check 10 min before Kilosort4), so a whole date does not fit the cluster's
+24-hour limit. The Bench lists the date's wells (reading only the well lists of its
+Network recordings) and sends **one Slurm job per well**, `nextflow_max_jobs` at once,
+to `nextflow_node` (labtower1) with its GPU booked. Wells whose final bundle is
+already in the results folder are kept and not sent. The date is done when every
+well is; a failed well is named, and queueing the date again sends only the wells
+without a bundle. One Nextflow date runs at a time.
 
-1. copy the date's Network recordings from the NAS to that computer's fast disk;
-2. list each recording's wells (h5py) and write the converter's inputs
-   (`recordings.json`, `unit-bindings.json`, `conversion.json`): one unit per well,
-   named `<project>_<date>_<chip>_<run>_<well>`;
+Each well's job (`orchestration/nextflow_lane.py`):
+
+1. copy the well's recording from the NAS to that computer's fast disk;
+2. write the converter's inputs (`recordings.json`, `unit-bindings.json`,
+   `conversion.json`) for that well, unit `<project>_<date>_<chip>_<run>_<well>`;
 3. Maxwell conversion (`main_conversion.nf`), then every scientific stage
    (`main_stages.nf --stage all`) with the CUDA 12.8 Kilosort4 image. Kilosort4
    waits until the GPU has `nextflow_gpu_free_gb` free (labtower1's GPU is shared
@@ -38,7 +45,7 @@ in its own lane.
 <nextflow_output_dir>/<project>/<date>/
     bundles/<unit>.exported/        each well's final bundle (every stage's views)
     nextflow/<job token>/           trace, report and timeline, Nextflow logs, run output
-<nextflow_output_dir>/<project>/orchestration_logs/   the Bench's log of each run
+<nextflow_output_dir>/<project>/orchestration_logs/   the Bench's log of each run, and one per well
 ```
 
 `nextflow_output_dir` (default `/mnt/MaxwellData_Backup/MEA_Analysis_Nextflow`)
@@ -51,18 +58,20 @@ first-look report read the Bench's own results only, so they leave Nextflow runs
 |---|---|---|
 | `nextflow_enabled` | false | on the Settings page |
 | `nextflow_output_dir` | `/mnt/MaxwellData_Backup/MEA_Analysis_Nextflow` | on the Settings page |
-| `nextflow_max_jobs` | 1 | dates on the cluster at once; on the Settings page |
+| `nextflow_max_jobs` | 3 | wells on the cluster at once; on the Settings page |
+| `nextflow_node` | `benshalom-labtower1` | Kilosort4 needs more than a 12 GB card for a whole MaxTwo well; blank for any computer |
 | `nextflow_root` | `/mnt/mea-cluster/nextflow` | shared setup: `mea_env.sh`, Java, Nextflow, the pipeline checkout, `containers/` |
 | `nextflow_cpus`, `nextflow_mem_gb` | 16, 32 | postprocessing ran out of memory in a 16 GB job |
 | `nextflow_hours` | 24 | the cluster's limit |
-| `nextflow_gpu_free_gb`, `nextflow_gpu_wait_minutes` | 12, 120 | |
+| `nextflow_gpu_free_gb`, `nextflow_gpu_wait_minutes` | 16, 120 | it ran out with 9 GB free (5090) and 11.7 GB free (3060) |
 | `nextflow_stage_args` | README_LOCAL.md's example run | `--motion skip --denoising cmr`, CUDA, `params_no_motion.json` |
 
 ## Not settled yet
 
-- **A date in one job does not fit the cluster's 24-hour limit** at today's speed
-  (about 4–5 hours per well with Varda's checks at every stage). One job per well,
-  or per stage, is the alternative; to be decided.
+- **Kilosort4 on a 12 GB card.** On a whole MaxTwo well (1,020 channels) it runs out
+  of graphics memory on the RTX 3060s, so Nextflow sorts only on labtower1. A setting
+  that fits 12 GB (e.g. a smaller batch) would let all three computers sort; to be
+  asked of Varda.
 - **The stages' scientific settings** (`nextflow_stage_args`) are README_LOCAL.md's
   example; to be confirmed with Varda.
 - **The final bundle as the result to keep** is untested past sorting: the stages

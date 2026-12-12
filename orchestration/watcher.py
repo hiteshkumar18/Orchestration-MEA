@@ -203,11 +203,18 @@ class JobConfig:
     nextflow_cpus: int = 16
     nextflow_mem_gb: int = 32
     nextflow_hours: float = 24.0
-    # Nextflow jobs at once: each holds a GPU computer for hours.
-    nextflow_max_jobs: int = 1
+    # Nextflow jobs at once: each holds a GPU computer for hours. All three
+    # computers (the user, 2026-12-11).
+    nextflow_max_jobs: int = 3
+    # Kilosort4 on a whole MaxTwo well needs more than a 12 GB card (it ran out
+    # on labtower2's RTX 3060 with 11.7 GB free, 2026-12-11): the 5090. Blank
+    # for any computer, once Kilosort4's settings fit 12 GB.
+    nextflow_node: str = "benshalom-labtower1"
     # Kilosort4 waits for this much free GPU memory (labtower1's GPU is shared
-    # with work outside Slurm), at most nextflow_gpu_wait_minutes.
-    nextflow_gpu_free_gb: int = 12
+    # with work outside Slurm), at most nextflow_gpu_wait_minutes. On a whole
+    # MaxTwo well it ran out of memory with 9 GB free on the 5090 and with
+    # 11.7 GB free on a 3060.
+    nextflow_gpu_free_gb: int = 16
     nextflow_gpu_wait_minutes: int = 120
     # The stages' scientific settings (main_stages.nf), as in Varda's
     # README_LOCAL.md example run; to be confirmed with her.
@@ -1219,7 +1226,8 @@ class Watcher:
             JOB_NETWORK: max(1, cfg.slurm_max_jobs if cfg.on_cluster(JOB_NETWORK)
                              else cfg.max_concurrent_network),
             JOB_ACTIVITY: max(1, cfg.max_concurrent_activity),
-            JOB_NEXTFLOW: max(1, cfg.nextflow_max_jobs),
+            # One Nextflow date at a time; its wells, nextflow_max_jobs at once.
+            JOB_NEXTFLOW: 1,
         }
         slots = {}
         for job, n in sizes.items():
@@ -1299,8 +1307,10 @@ class Watcher:
                  if e.get("status") in self.IN_FLIGHT]
         # A job handed to the cluster outlives this process: follow it again
         # (started at the end of __init__) instead of running it twice.
-        self._to_adopt = [(k, e) for k, e in stale if e.get("slurm_job_id") and e.get("slurm_token")]
-        stale = [(k, e) for k, e in stale if not (e.get("slurm_job_id") and e.get("slurm_token"))]
+        on_cluster = lambda e: bool((e.get("slurm_job_id") and e.get("slurm_token")) or any(
+            u.get("job_id") for u in (e.get("nf_units") or {}).values()))
+        self._to_adopt = [(k, e) for k, e in stale if on_cluster(e)]
+        stale = [(k, e) for k, e in stale if not on_cluster(e)]
         # What this start cut short, for resume_interrupted. Runs interrupted
         # by an earlier restart and left so are not this start's to resume.
         self._cut_by_restart = [k for k, _ in stale]
@@ -2231,7 +2241,8 @@ class Watcher:
                           log=str(log_path), slurm_job_id=None, slurm_token=None,
                           slurm_log=None, slurm_out=None, slurm_log_offset=None,
                           slurm_state=None, worker=None, cluster_part=None,
-                          cluster_no_progress=None, cluster_wells_at_submit=None, **common)
+                          cluster_no_progress=None, cluster_wells_at_submit=None, nf_units=None,
+                          **common)
         self.on_event("dispatched", {"run": run_dir.name, "job": job, "log": str(log_path)})
 
         # In line now, in the order dates are started, not when the thread
@@ -3671,10 +3682,9 @@ class Watcher:
                 cut = True
                 return
             if job == JOB_NEXTFLOW:
-                sub = self._submit_nextflow(run_dir, key, log_path)
-                cmd = None              # a Nextflow run is never sent again on its own
-            else:
-                sub = self._submit_to_cluster(run_dir, key, cmd, log_path)
+                detached = self._run_nextflow(run_dir, key, label, log_path)
+                return
+            sub = self._submit_to_cluster(run_dir, key, cmd, log_path)
             if sub is None:
                 return
             detached = self._see_cluster_job_through(run_dir, job, key, label, log_path, cmd, sub)
@@ -3814,56 +3824,247 @@ class Watcher:
         self.on_event("queued", {"run": run_dir.name, "job": job, "slurm_job_id": job_id})
         return {"job_id": job_id, "token": token, "job_log": got.get("log") or ""}
 
-    def _submit_nextflow(self, run_dir: Path, key: str, log_path: Path) -> Optional[dict]:
-        """Write a Nextflow job's shared folder and submit it: every Network
-        recording of the date, on any cluster computer, with its GPU booked
-        (nextflow_lane.py). None when it was not submitted."""
-        def fail(msg: str) -> None:
-            self._fail_before_start(run_dir, JOB_NEXTFLOW, key, msg)
+    # -- the Nextflow lane: one cluster job per well ------------------------- #
+    # A well takes hours (Varda's checks at every stage), so a whole date does
+    # not fit the cluster's 24-hour limit: each well is its own job, and the
+    # date is done when every well is.
+    NF_ACTIVE = ("queued", "running")
 
-        problems = self.cfg.nextflow_problems()
-        if problems:
-            fail(" ".join(problems))
-            return None
-        nas = self.cfg.slurm_nas_here.rstrip("/")
-        if not path_is_within(run_dir, nas):
-            fail(f"this date is not on the NAS ({nas}), so the cluster's computers cannot read it.")
-            return None
-        recs = find_recordings(run_dir, self.cfg.h5_glob, self.cfg.subfolder_for(JOB_NEXTFLOW))
-        if not recs:
-            fail("no Network recordings to send to the cluster")
-            return None
-        rels = [str(r.relative_to(run_dir)) for r in recs]
-        project = self.cfg.project_of(run_dir)
+    def _nextflow_wells(self, run_dir: Path) -> dict[str, dict]:
+        """Every well of the date's Network recordings, by unit id, as
+        nextflow_lane's PREPARE names them. Wells whose final bundle is already
+        in the Nextflow results folder are done. Reads only the well lists."""
+        import h5py
+        project, date = self.cfg.project_of(run_dir), run_dir.name
+        bundles = Path(self.cfg.result_dir_for(run_dir, JOB_NEXTFLOW)) / "bundles"
+        units: dict[str, dict] = {}
+        for rec in find_recordings(run_dir, self.cfg.h5_glob, self.cfg.subfolder_for(JOB_NEXTFLOW)):
+            rel = rec.relative_to(run_dir)
+            with h5py.File(rec, "r") as f:
+                wells = sorted(f["wells"]) if "wells" in f else [None]      # MaxOne: no wells
+            for well in wells:
+                unit = nextflow_lane.unit_name(project, date, rel.parts[0], rel.parts[-2], well or "")
+                units[unit] = {"rel": str(rel), "well": well,
+                               "status": "done" if (bundles / f"{unit}.exported").is_dir() else "waiting"}
+        return units
+
+    def _submit_nextflow_well(self, run_dir: Path, unit: str, u: dict) -> dict:
+        """Write one well's shared folder and submit its job. Its job id is in
+        what comes back; SlurmError when it was not (surely) taken."""
+        cfg = self.cfg
+        project = cfg.project_of(run_dir)
+        nas = cfg.slurm_nas_here.rstrip("/")
         token = slurm_backend.token_for(project, run_dir.name, "nf" + uuid.uuid4().hex[:10])
         out = self._cluster_out(token)
-        cfg = self.cfg
         try:
             out.mkdir(parents=True)
             spec = nextflow_lane.spec(
-                project=project, date=run_dir.name, recordings=[{"rel": r, "wells": None} for r in rels],
+                project=project, date=run_dir.name,
+                recordings=[{"rel": u["rel"], "wells": [u["well"]] if u["well"] else None}],
                 cpus=cfg.nextflow_cpus, mem_gb=cfg.nextflow_mem_gb,
                 ks4_image=str(Path(cfg.nextflow_root) / "containers" / "mea-ephys-kilosort4-cuda128.sif"),
                 stage_args=[*cfg.nextflow_stage_args, "--n_jobs", str(max(1, cfg.nextflow_cpus // 2))])
+            spec["run_id"] = unit
             nextflow_lane.write_lane_files(
                 out, job_spec=spec, scratch_root=cfg.slurm_scratch_dir, token=token,
                 nextflow_root=cfg.nextflow_root, need_mib=int(cfg.nextflow_gpu_free_gb * 1024),
                 wait_s=int(cfg.nextflow_gpu_wait_minutes * 60))
             script = nextflow_lane.job_script(
                 token=token, project=project, date=run_dir.name, nodes=cfg.slurm_nodes,
-                nas_rel=str(run_dir.relative_to(nas)), recordings=rels,
+                nas_rel=str(run_dir.relative_to(nas)), recordings=[u["rel"]],
                 scratch_root=cfg.slurm_scratch_dir, results_root=cfg.slurm_results_dir,
                 nextflow_root=cfg.nextflow_root, hdf5_plugin_path=cfg.slurm_hdf5_plugin_path)
         except (OSError, ValueError) as exc:
             self._remove_cluster_out(out)
-            fail(f"could not prepare the job's shared folder {out}: {exc}")
-            return None
-        return self._hand_to_slurm(run_dir, JOB_NEXTFLOW, key, out, token, script, log_path,
-                                   cpus=cfg.nextflow_cpus, mem_gb=cfg.nextflow_mem_gb,
-                                   hours=cfg.nextflow_hours, gpu=True, node=None,
-                                   name=f"mea-nf-{run_dir.name}",
-                                   note=f"Nextflow: {len(rels)} recording(s), results in "
-                                        f"{cfg.result_dir_for(run_dir, JOB_NEXTFLOW)}\n")
+            raise slurm_backend.SlurmError(f"could not prepare the job's shared folder {out}: {exc}")
+        try:
+            got = self._slurm().submit(
+                script, cpus=cfg.nextflow_cpus, mem_mib=int(cfg.nextflow_mem_gb * 1024),
+                minutes=max(1, int(round(cfg.nextflow_hours * 60))), gpu=True,
+                node=cfg.nextflow_node or None, name=f"mea-nf-{unit}"[:120])
+        except slurm_backend.SlurmError as exc:
+            if not exc.uncertain:
+                self._remove_cluster_out(out)
+            raise
+        return {"job_id": str(got.get("job_id") or ""), "token": token,
+                "job_log": got.get("log") or "", "offset": 0, "sent_at": _now()}
+
+    def _run_nextflow(self, run_dir: Path, key: str, label: str, log_path: Path,
+                      adopt: bool = False) -> bool:
+        """See a Nextflow date through: one cluster job per well, at most
+        nextflow_max_jobs at once, each followed as a Network job is, its
+        results copied here as it ends. True when left running at shutdown (a
+        restart follows its wells again, `adopt`)."""
+        cfg = self.cfg
+        e = self.state.get(key)
+        units: dict = e.get("nf_units") or {}
+        if not (adopt and units):
+            problems = cfg.nextflow_problems()
+            nas = cfg.slurm_nas_here.rstrip("/")
+            if not problems and not path_is_within(run_dir, nas):
+                problems = [f"this date is not on the NAS ({nas}), so the cluster's computers cannot read it."]
+            if not problems:
+                try:
+                    units = self._nextflow_wells(run_dir)
+                except (OSError, KeyError) as exc:
+                    problems = [f"could not list the wells of this date's recordings: {exc}"]
+                if not problems and not units:
+                    problems = ["no Network recordings to send to the cluster"]
+            if problems:
+                self._fail_before_start(run_dir, JOB_NEXTFLOW, key, " ".join(problems))
+                return False
+            self.state.update(key, nf_units=units, status="queued")
+            done = sum(u["status"] == "done" for u in units.values())
+            with open(log_path, "w") as fh:
+                fh.write(f"Nextflow: {len(units)} well(s), one cluster job each"
+                         + (f"; {done} already analysed, kept" if done else "")
+                         + f". Results in {cfg.result_dir_for(run_dir, JOB_NEXTFLOW)}\n"
+                         + "-" * 72 + "\n")
+
+        def say(line: str) -> None:
+            with open(log_path, "a") as fh:
+                fh.write(f"{datetime.now():%H:%M:%S} {line}\n")
+
+        def unit_log(unit: str) -> Path:
+            return log_path.with_name(f"{log_path.stem}.{unit}.log")
+
+        client = self._slurm()
+        poll = max(1, cfg.slurm_poll_seconds)
+        stall_s = max(0, cfg.stall_minutes) * 60
+        started = time.time()
+        reason: Optional[str] = None
+        quiet: dict[str, tuple[int, float]] = {}
+        while True:
+            if (self._halt.is_set() or lifecycle.SHUTDOWN.is_set()) and self._cancel.get(key) != "stopped":
+                LOG.info("%s: Nextflow wells left running on the cluster; picked up again on restart",
+                         run_dir.name)
+                return True
+            active = {n: u for n, u in units.items() if u["status"] in self.NF_ACTIVE}
+            if reason is None and key in self._cancel:
+                reason = ("taken off the queue by hand. Finished wells are kept."
+                          if self._cancel[key] == "held" else "cancelled — stopped by hand. Finished wells are kept.")
+                for n, u in active.items():
+                    try:
+                        client.cancel(u["job_id"])
+                    except slurm_backend.SlurmError as exc:
+                        LOG.warning("%s: cancelling Nextflow job %s: %s", run_dir.name, u["job_id"], exc)
+                    say(f"{n}: cancel asked for (job {u['job_id']})")
+            # Send the next wells.
+            if reason is None:
+                for n, u in units.items():
+                    if len(active) >= max(1, cfg.nextflow_max_jobs):
+                        break
+                    if u["status"] != "waiting":
+                        continue
+                    try:
+                        u.update(self._submit_nextflow_well(run_dir, n, u), status="queued")
+                    except slurm_backend.SlurmError as exc:
+                        u.update(status="failed", error=(
+                            f"the cluster may or may not have taken it ({exc}); check the cluster queue "
+                            f"for a job named mea-nf-{n} before analysing it again" if exc.uncertain
+                            else f"the cluster did not take it: {exc}"))
+                        say(f"{n}: not sent — {u['error']}")
+                        continue
+                    # The job id first, so a restart follows it instead of sending it twice.
+                    self.state.update(key, nf_units=units)
+                    say(f"{n}: sent as cluster job {u['job_id']} (log: {unit_log(n).name})")
+                    active[n] = u
+            # Follow the wells in flight.
+            for n, u in list(active.items()):
+                try:
+                    st = client.status(u["job_id"])
+                    u["lost"] = 0
+                except slurm_backend.SlurmError as exc:
+                    u["lost"] = int(u.get("lost") or 0) + 1
+                    if not (self._cluster_out(u["token"]) / "exit_code").is_file() \
+                            and u["lost"] < self.CLUSTER_LOST_AFTER:
+                        continue
+                    st = {"state": "COMPLETED" if (self._cluster_out(u["token"]) / "exit_code").is_file()
+                          else "LOST", "error": str(exc)}
+                state = (st.get("state") or "").split()[0].rstrip("+")
+                node = st.get("nodes") if st.get("nodes") not in (None, "", "(null)", "None") else u.get("node")
+                u["offset"] = self._mirror_cluster_log(u["job_log"], unit_log(n), int(u.get("offset") or 0))
+                if state in slurm_backend.RUNNING and u["status"] != "running":
+                    u.update(status="running", node=node, started_at=_now())
+                    say(f"{n}: running on {node}")
+                if state in slurm_backend.RUNNING and stall_s and not u.get("stalled"):
+                    size, since = quiet.get(n, (-1, time.time()))
+                    if u["offset"] != size:
+                        quiet[n] = (u["offset"], time.time())
+                    elif time.time() - since > stall_s:
+                        u["stalled"] = f"no output for {_hms(time.time() - since)}; stopped as stuck"
+                        say(f"{n}: {u['stalled']}")
+                        try:
+                            client.cancel(u["job_id"])
+                        except slurm_backend.SlurmError:
+                            pass
+                if state in slurm_backend.TERMINAL or state == "LOST":
+                    self._end_nextflow_well(run_dir, n, u, state, st, node, unit_log(n), say)
+            self.state.update(key, nf_units=units, **self._nextflow_progress(units))
+            if not any(u["status"] in self.NF_ACTIVE or (u["status"] == "waiting" and reason is None)
+                       for u in units.values()):
+                break
+            self._halt.wait(poll)
+
+        failed = {n: u for n, u in units.items() if u["status"] == "failed"}
+        left = [n for n, u in units.items() if u["status"] == "waiting"]
+        stall = reason
+        if not stall and failed:
+            stall = (f"{len(failed)} of {len(units)} well(s) failed: "
+                     + "; ".join(f"{n}: {u.get('error')}" for n, u in sorted(failed.items()))
+                     + ". Finished wells are kept; queue the date again to retry the rest.")
+        say(f"{len(units) - len(failed) - len(left)} of {len(units)} well(s) done"
+            + (f", {len(failed)} failed" if failed else "") + (f", {len(left)} not sent" if left else ""))
+        self._conclude(run_dir, JOB_NEXTFLOW, key, label, 0 if not stall else 1, stall, log_path, started)
+        return False
+
+    @staticmethod
+    def _nextflow_progress(units: dict) -> dict:
+        counts = {}
+        for u in units.values():
+            counts[u["status"]] = counts.get(u["status"], 0) + 1
+        words = [f"{counts[s]} {w}" for s, w in (("done", "done"), ("running", "running"),
+                 ("queued", "in the cluster queue"), ("waiting", "waiting"), ("failed", "failed"))
+                 if counts.get(s)]
+        return {"status": "running" if counts.get("running") else "queued",
+                "detail": f"wells: {', '.join(words)}"}
+
+    def _end_nextflow_well(self, run_dir: Path, unit: str, u: dict, state: str, st: dict,
+                           node: Optional[str], log: Path, say: Callable[[str], None]) -> None:
+        """One well's job has ended: its outcome, and its results copied here."""
+        out = self._cluster_out(u["token"])
+        rc: Optional[int] = None
+        try:
+            rc = int((out / "exit_code").read_text().strip())
+        except (OSError, ValueError):
+            code = str(st.get("exit_code") or "")
+            if state in ("COMPLETED", "FAILED") and code.split(":")[0].isdigit():
+                rc = int(code.split(":")[0])
+        self._sweep_left_scratch(run_dir, node, u["token"], log, rc)
+        copied = self._pull_cluster_results(run_dir, out, JOB_NEXTFLOW)
+        if copied is not None:
+            self._remove_cluster_out(out)
+        error = None
+        if u.get("stalled"):
+            error = u["stalled"]
+        elif state == "LOST" and rc is None:
+            error = f"the cluster no longer knows job {u['job_id']}, and it left no outcome"
+        elif rc in slurm_backend.EXIT_SAY:
+            error = slurm_backend.EXIT_SAY[rc]
+        elif rc in nextflow_lane.EXIT_SAY:
+            error = nextflow_lane.EXIT_SAY[rc]
+        elif state in slurm_backend.SAY_STATE:
+            error = slurm_backend.SAY_STATE[state]
+        elif state == "CANCELLED":
+            error = "cancelled on the cluster"
+        elif rc != 0:
+            error = f"Nextflow stopped with exit code {rc}; its reports are in nextflow/{u['token']}/"
+        if copied is None:
+            error = f"results could not be copied from the cluster; they are kept in {out}" + (
+                f" ({error})" if error else "")
+        u.update(status="failed" if error else "done", error=error, completed_at=_now(),
+                 returncode=rc, node=node)
+        say(f"{unit}: {'failed — ' + error if error else 'done'}")
 
     def _mirror_cluster_log(self, job_log: str, log_path: Path, offset: int) -> int:
         """Append what the job wrote since `offset` to the run's log here."""
@@ -4179,7 +4380,8 @@ class Watcher:
             slot = self._slots.get(job)
             took = slot.acquire(blocking=False) if slot is not None else False
             LOG.info("%s: following cluster job %s again after the restart", run_dir.name,
-                     e["slurm_job_id"])
+                     e.get("slurm_job_id") or ", ".join(u["job_id"] for u in (e.get("nf_units") or {}).values()
+                                                         if u.get("job_id") and u.get("status") in self.NF_ACTIVE))
 
             def follow(run_dir=run_dir, job=job, key=key, e=e, took=took):
                 label = JOB_LABELS.get(job, job)
@@ -4193,8 +4395,12 @@ class Watcher:
                             started = datetime.fromisoformat(e["started_at"]).timestamp()
                         except ValueError:
                             started = None
-                    cmd = (shlex.split(e["command"]) if e.get("command") and job != JOB_NEXTFLOW
-                           else None)
+                    if job == JOB_NEXTFLOW:
+                        detached = self._run_nextflow(
+                            run_dir, key, label, Path(e.get("log") or self._log_path_for(run_dir, job)),
+                            adopt=True)
+                        return
+                    cmd = shlex.split(e["command"]) if e.get("command") else None
                     detached = self._see_cluster_job_through(
                         run_dir, job, key, label,
                         Path(e.get("log") or self._log_path_for(run_dir, job)), cmd,

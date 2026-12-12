@@ -41,6 +41,9 @@ if any(x.endswith("main_conversion.nf") for x in a):
 units = json.loads(Path(opt("--units_file")).read_text())
 print("[cd/654321] Submitted process > MEA_PREPROCESSING:job_dispatch", flush=True)
 time.sleep(float(os.environ.get("FAKE_NF_SECONDS", "0")))
+if os.environ.get("FAKE_NF_FAIL_UNIT") in units:
+    print("ERROR ~ Kilosort4 ran out of GPU memory", flush=True)
+    sys.exit(1)
 for u in units:
     b = Path(opt("--results_path")) / "export" / "bundles" / f"{u}.exported"
     (b / "data").mkdir(parents=True)
@@ -86,7 +89,8 @@ class LaneTest(unittest.TestCase):
         self.calls = self.root / "calls.jsonl"
         self.env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "SLURM_JOB_ID": "7",
                     "SLURM_CPUS_PER_TASK": "16", "FAKE_NF_CALLS": str(self.calls)}
-        for k in ("FAKE_NF_SECONDS", "FAKE_NF_CONVERSION_RC", "FAKE_NF_SCIENCE_RC", "FAKE_GPU_FREE"):
+        for k in ("FAKE_NF_SECONDS", "FAKE_NF_CONVERSION_RC", "FAKE_NF_SCIENCE_RC", "FAKE_GPU_FREE",
+                  "FAKE_NF_FAIL_UNIT"):
             self.env.pop(k, None)
         self.before = sorted((str(p), p.stat().st_mtime_ns) for p in self.nas.rglob("*"))
 

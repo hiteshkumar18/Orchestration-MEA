@@ -6,6 +6,7 @@ the job's shared folder, following the job, copying its results into the
 Nextflow results folder, and carrying a cut run on in its own lane.
 """
 import json
+import os
 import sys
 import time
 import unittest
@@ -32,8 +33,9 @@ class NextflowBench(Base):
         (self.nf_root / "mea_env.sh").write_text(
             f'export MEA_REPO={self.nf_root / "repo"}\nexport PATH={bin_}:$PATH\n')
         self.calls = self.root / "nf-calls.jsonl"
-        self.addCleanup(lambda: __import__("os").environ.pop("FAKE_NF_CALLS", None))
-        __import__("os").environ["FAKE_NF_CALLS"] = str(self.calls)
+        for k in ("FAKE_NF_CALLS", "FAKE_NF_SECONDS", "FAKE_NF_FAIL_UNIT"):
+            self.addCleanup(os.environ.pop, k, None)
+        os.environ["FAKE_NF_CALLS"] = str(self.calls)
         self.nf_out = self.root / "results-nextflow"
 
     def nodes(self):
@@ -41,7 +43,7 @@ class NextflowBench(Base):
 
     def cfg(self, **kw):
         kw = {"nextflow_enabled": True, "nextflow_root": str(self.nf_root),
-              "nextflow_output_dir": str(self.nf_out), "run_activity": False, **kw}
+              "nextflow_output_dir": str(self.nf_out), "nextflow_node": "", "run_activity": False, **kw}
         return super().cfg(**kw)
 
     def project(self, name, dates):
@@ -58,7 +60,13 @@ class NextflowBench(Base):
     def st(self, w, d, job=JOB_NEXTFLOW):
         return w.state.get(w.state_key(d.resolve(), job))
 
-    def test_a_date_picked_for_nextflow_runs_there_and_its_results_come_back(self):
+    W0, W1 = "B6J_260901_M07037_000001_well000", "B6J_260901_M07037_000001_well001"
+
+    def jobs_sent(self):
+        return sorted((json.loads(f.read_text()) for f in (self.fake_dir / "state").glob("*.json")),
+                      key=lambda j: int(j["job_id"]))
+
+    def test_a_date_picked_for_nextflow_runs_one_job_per_well_and_its_results_come_back(self):
         d = self.project("B6J", ["260901"]) / "260901"
         w = self.make()
         res = w.queue_folders([str(d)], lane="nextflow")
@@ -69,20 +77,84 @@ class NextflowBench(Base):
         self.assertEqual(e.get("status"), "done", e)
         res = self.nf_out / "B6J" / "260901"
         self.assertEqual(sorted(p.name for p in (res / "bundles").iterdir()),
-                         ["B6J_260901_M07037_000001_well000.exported",
-                          "B6J_260901_M07037_000001_well001.exported"])
+                         [self.W0 + ".exported", self.W1 + ".exported"])
         self.assertFalse((self.out / "B6J" / "260901").exists(), "nothing in the Bench's own results")
         self.assertEqual(Path(e["output_dir"]), res)
+        self.assertEqual({n: u["status"] for n, u in e["nf_units"].items()}, {self.W0: "done", self.W1: "done"})
         log = Path(e["log"])
         self.assertTrue(log.is_relative_to(self.nf_out / "B6J"), log)
-        text = log.read_text()
-        self.assertIn("lane=nextflow", text)
-        self.assertIn("results copied and checked", text)
-        self.assertEqual(list(self.shared.iterdir()), [], "shared job folder deleted")
+        self.assertIn("2 of 2 well(s) done", log.read_text())
+        for unit in (self.W0, self.W1):
+            text = log.with_name(f"{log.stem}.{unit}.log").read_text()
+            self.assertIn("lane=nextflow", text)
+            self.assertIn(f"MEA-BENCH units: 1 {unit}", text)
+            self.assertIn("results copied and checked", text)
+        self.assertEqual(list(self.shared.iterdir()), [], "shared job folders deleted")
         self.assertEqual(list(self.scratch.iterdir()), [], "scratch deleted")
-        sent = json.loads((self.fake_dir / "state" / f"{e['slurm_job_id']}.json").read_text())
-        self.assertEqual((sent["gpu"], sent["cpus"], sent["mem"], sent["minutes"], sent["name"]),
-                         (True, 16, 32 * 1024, 24 * 60, "mea-nf-260901"))
+        jobs = self.jobs_sent()
+        self.assertEqual([(j["gpu"], j["cpus"], j["mem"], j["minutes"]) for j in jobs],
+                         [(True, 16, 32 * 1024, 24 * 60)] * 2)
+        self.assertEqual(sorted(j["name"] for j in jobs), ["mea-nf-" + self.W0, "mea-nf-" + self.W1])
+
+    def test_its_jobs_go_to_the_computer_set_for_them(self):
+        d = self.project("B6J", ["260901"]) / "260901"
+        os.environ["FAKE_SLURM_NODES"] = "node-a,node-b"
+        w = self.make(nextflow_node="node-b")
+        w.queue_folders([str(d)], lane="nextflow")
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "done", 90), self.st(w, d))
+        self.assertEqual({j["want_node"] for j in self.jobs_sent()}, {"node-b"})
+
+    def test_wells_already_analysed_are_kept(self):
+        d = self.project("B6J", ["260901"]) / "260901"
+        kept = self.nf_out / "B6J" / "260901" / "bundles" / f"{self.W0}.exported"
+        kept.mkdir(parents=True)
+        (kept / "bundle.json").write_text("from before")
+        w = self.make()
+        w.queue_folders([str(d)], lane="nextflow")
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "done", 90), self.st(w, d))
+        self.assertEqual([j["name"] for j in self.jobs_sent()], ["mea-nf-" + self.W1])
+        self.assertEqual((kept / "bundle.json").read_text(), "from before")
+
+    def test_a_failed_well_is_named_and_the_others_come_back(self):
+        d = self.project("B6J", ["260901"]) / "260901"
+        os.environ["FAKE_NF_FAIL_UNIT"] = self.W1
+        w = self.make()
+        w.queue_folders([str(d)], lane="nextflow")
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") in ("done", "failed"), 90))
+        e = self.st(w, d)
+        self.assertEqual(e["status"], "failed")
+        self.assertIn(f"1 of 2 well(s) failed: {self.W1}: Nextflow stopped with exit code 1", e["error"])
+        self.assertTrue((self.nf_out / "B6J" / "260901" / "bundles" / f"{self.W0}.exported").is_dir())
+        reports = list((self.nf_out / "B6J" / "260901" / "nextflow").iterdir())
+        self.assertEqual(len(reports), 2, "both wells' Nextflow reports come back")
+        # Queued again, only the failed well is sent.
+        os.environ.pop("FAKE_NF_FAIL_UNIT")
+        w.queue_folders([str(d)], lane="nextflow", rerun=True)
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "done", 90), self.st(w, d))
+        self.assertEqual([j["name"] for j in self.jobs_sent()][2:], ["mea-nf-" + self.W1])
+
+    def test_wells_in_flight_are_followed_again_after_a_restart(self):
+        d = self.project("B6J", ["260901"]) / "260901"
+        os.environ["FAKE_NF_SECONDS"] = "4"
+        w = self.make()
+        w.queue_folders([str(d)], lane="nextflow")
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "running", 30), self.st(w, d))
+        w._halt.set()                              # the server stops; the jobs carry on
+        time.sleep(1.5)
+        w2 = self.make(reconcile=True)
+        self.assertTrue(self.wait_for(lambda: self.st(w2, d).get("status") == "done", 90), self.st(w2, d))
+        self.assertEqual(len(self.jobs_sent()), 2, "followed, not sent again")
+
+    def test_a_hold_cancels_the_wells_in_flight(self):
+        d = self.project("B6J", ["260901"]) / "260901"
+        os.environ["FAKE_NF_SECONDS"] = "60"
+        w = self.make(nextflow_max_jobs=1)
+        w.queue_folders([str(d)], lane="nextflow")
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "running", 30), self.st(w, d))
+        w.hold([w.state_key(d.resolve(), JOB_NEXTFLOW)])
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "held", 60), self.st(w, d))
+        self.assertEqual(len(self.jobs_sent()), 1, "the second well was never sent")
+        self.assertEqual(self.jobs_sent()[0]["state"], "CANCELLED")
 
     def test_both_lanes_for_one_date(self):
         d = self.project("B6J", ["260901"]) / "260901"
@@ -110,6 +182,7 @@ class NextflowBench(Base):
         w.queue_folders([str(d)], lane="nextflow")
         self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "failed", 30))
         self.assertIn("switched off", self.st(w, d).get("error"))
+        self.assertFalse((self.fake_dir / "state").exists())
         self.assertEqual(self.submitted(), 0)
 
     def test_its_problems_are_named(self):
