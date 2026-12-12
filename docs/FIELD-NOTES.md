@@ -255,6 +255,37 @@ from staging until copied back, so a crash leaves them to be copied at the
 date's next run. KillMode=mixed would not do: the unit's main process is `sg`,
 which does not pass SIGTERM on to the bench. Tests: `tests/python/test_shutdown.py`.
 
+### Jobs carried other projects' results for the same date (2026-12-11)
+
+JGA_CSB1_112024_VD 241218 failed before it reached the cluster: "could not
+prepare the job's shared folder ... rsync ... some files vanished (code 24)".
+The bench copies a date's earlier results into the job's shared folder, and it
+found them by matching `<output>/*/<date>`. Dates repeat across projects (334
+of the Master Sheet's finished dates share theirs), so that also matched
+CDKL5-R59X_WT_GentleMacs's 241218, which was being written at that moment. The
+worse half: a job, or a staged run, copied every folder it carried back at the
+end, so another project's folder went back as it was when the job started,
+over anything that project's own job had written meanwhile (the test shows a
+rewritten file put back to its old content). The run history shows two such
+overlaps (Human_Primary_Neurons_Healthy 240301 and 240305 over
+Folic_Acid_Organoids_T1's); their wells are all complete, with no sign of
+anything put back.
+
+Now a date's results are only the folders the pipeline writes for that run
+folder: `<output>/<a>/<b>` for each Network recording, `<a>/<b>` being the two
+folders above the chip (`<project>/<date>` in the usual layout), as
+`mea_infra.py` builds them. Checked on every finished Master Sheet date: each
+gets exactly its own folder. The same overwrite could still happen within one
+project: one with its recordings on two disks runs each date twice, into one
+folder, and both runs take the earlier results along. Copying back now keeps a
+file that is newer where it goes (rsync `--update`, and the same in the plain
+copy), and the cluster copy check accepts it. rbs_maxtwo_desktop 240301 failed
+on that check ("29 result file(s) did not arrive"): they were
+Folic_Acid_Organoids_T1's. Tests: `test_slurm.py`
+(`test_only_this_projects_results_go_with_the_job`,
+`test_a_file_rewritten_here_during_the_job_is_kept`,
+`test_a_newer_file_here_is_kept_by_either_copy`).
+
 ---
 
 ## 4. Things that look like bugs and are not

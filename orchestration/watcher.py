@@ -2689,21 +2689,25 @@ class Watcher:
     SORTING_COMPLETE = 4
 
     def _output_roots_for(self, run_dir: Path) -> list[Path]:
-        """The output folders belonging to one input run folder.
+        """The output folders that hold this run folder's results, and only
+        those.
 
-        The driver writes to <output>/<project>/<date>/..., so this narrows to
-        the matching date folder instead of reading the whole output tree —
-        which on this NAS is the difference between a glob and several minutes.
+        The pipeline files each recording under <output>/<a>/<b>/..., where
+        <a>/<b> are the two folders above its chip folder (mea_infra.py takes
+        the path's parts[-6:-1]): <project>/<date> in the usual layout. Dates
+        repeat across projects, and matching every <output>/*/<date> took in
+        other projects' results too: a cluster job or a staged run carried
+        them along and copied them back over theirs when it ended, and the
+        copy failed (rsync code 24) while that project was writing its folder.
         """
         base = self.cfg.output_dir
         if not base:
             return []
         root = Path(base)
-        found = [p for p in root.glob(f"*/{run_dir.name}") if p.is_dir()]
-        direct = root / run_dir.name
-        if direct.is_dir():
-            found.append(direct)
-        return found
+        found = [Path(self.cfg.result_dir_for(run_dir, JOB_NETWORK))]
+        recs = find_recordings(run_dir, self.cfg.h5_glob, self.cfg.subfolder_for(JOB_NETWORK))
+        found += [root / r.parts[-6] / r.parts[-5] for r in recs if len(r.parts) > 6]
+        return [p for p in dict.fromkeys(found) if p.is_dir()]
 
     def clear_stale_sorter_output(self, run_dir: Path) -> list[str]:
         """Move aside sorter_output folders that would break the next run.
@@ -2772,7 +2776,11 @@ class Watcher:
     # results folder belongs to the lab's shared one) and a file to another
     # group, and only the owner may change those: rsync then fails with code 23
     # after copying every file. Each folder gives new files its own group.
-    RSYNC_ARGS = ("-rlt", "--omit-dir-times", "--partial")
+    # --update: a file that is newer where it goes is kept. A run copies back
+    # the earlier results it took with it as well as its own, and another run
+    # of the same project and date (its recordings on another disk) may have
+    # rewritten some of them in the meantime.
+    RSYNC_ARGS = ("-rlt", "--omit-dir-times", "--partial", "--update")
 
     # The pipeline keeps one file per project that every date adds to:
     # <project>/<project>_y_max_summary.json, each recording's plot height
@@ -2811,8 +2819,18 @@ class Watcher:
                 return
             LOG.warning("rsync failed (%s); falling back to a plain copy",
                         (proc.stderr.strip().splitlines() or ["?"])[-1])
-        shutil.copytree(src, dst, dirs_exist_ok=True,
+        shutil.copytree(src, dst, dirs_exist_ok=True, copy_function=self._copy_unless_newer,
                         ignore=shutil.ignore_patterns("binary", self.INPUT_DIR, self.SUMMARY))
+
+    @staticmethod
+    def _copy_unless_newer(src: str, dst: str) -> str:
+        """shutil.copy2, keeping a file that is newer where it goes (as rsync --update)."""
+        try:
+            if os.stat(dst).st_mtime > os.stat(src).st_mtime:
+                return dst
+        except FileNotFoundError:
+            pass
+        return shutil.copy2(src, dst)
 
     def _merge_summaries(self, src: Path, dst: Path) -> None:
         """Add the project summaries in `src` to the ones in `dst`. Entries
@@ -3970,9 +3988,16 @@ class Watcher:
             # copied all of them.
             LOG.warning("%s: the copy from %s reported a problem: %s", run_dir.name, src,
                         str(exc)[:300])
-        # Summaries are merged, so they differ from the job's copy by design.
-        missing = [rel for rel, size in files.items() if not Path(rel).match(self.SUMMARY)
-                   and (not (dest / rel).is_file() or (dest / rel).stat().st_size != size)]
+        # Summaries are merged, so they differ from the job's copy by design;
+        # a file that was newer here was kept on purpose (RSYNC_ARGS).
+        def arrived(rel: str, size: int) -> bool:
+            try:
+                here = (dest / rel).stat()
+            except OSError:
+                return False
+            return here.st_size == size or here.st_mtime > (src / rel).stat().st_mtime
+        missing = [rel for rel, size in files.items()
+                   if not Path(rel).match(self.SUMMARY) and not arrived(rel, size)]
         if missing:
             LOG.error("%s: %d result file(s) did not arrive from %s, e.g. %s", run_dir.name,
                       len(missing), src, missing[0])
