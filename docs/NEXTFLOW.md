@@ -15,7 +15,8 @@ A well takes hours (Varda's checks at every stage: on 2026-12-11, packaging 31 m
 and its check 10 min before Kilosort4), so a whole date does not fit the cluster's
 24-hour limit. The Bench lists the date's wells (reading only the well lists of its
 Network recordings) and sends **one Slurm job per well**, `nextflow_max_jobs` at once,
-to any cluster computer (or `nextflow_node`) with its GPU booked. Wells whose final bundle is
+each to a computer in `nextflow_nodes` that none of the date's wells is on (labtower1
+and labtower2), with its GPU booked. Wells whose final bundle is
 already in the results folder are kept and not sent. The date is done when every
 well is; a failed well is named, and queueing the date again sends only the wells
 without a bundle. One Nextflow date runs at a time.
@@ -58,8 +59,8 @@ first-look report read the Bench's own results only, so they leave Nextflow runs
 |---|---|---|
 | `nextflow_enabled` | false | on the Settings page |
 | `nextflow_output_dir` | `/mnt/MaxwellData_Backup/MEA_Analysis_Nextflow` | on the Settings page |
-| `nextflow_max_jobs` | 3 | wells on the cluster at once; on the Settings page |
-| `nextflow_node` | blank (any) | one computer for every Nextflow job |
+| `nextflow_max_jobs` | 2 | wells on the cluster at once; on the Settings page |
+| `nextflow_nodes` | `benshalom-labtower1`, `benshalom-labtower2` | the computers Nextflow may use, one well on each at a time; empty = any. The cluster client names one computer per job and cannot leave one out, so the Bench picks |
 | `nextflow_ks4_params`, `nextflow_ks4_batch_size` | `scripts/params_no_motion.json`, 25000 | Kilosort4's settings, passed as `--params_file` with only `batch_size` replaced, the same on every computer |
 | `nextflow_root` | `/mnt/mea-cluster/nextflow` | shared setup: `mea_env.sh`, Java, Nextflow, the pipeline checkout, `containers/` |
 | `nextflow_cpus`, `nextflow_mem_gb` | 16, 32 | postprocessing ran out of memory in a 16 GB job |
@@ -69,13 +70,23 @@ first-look report read the Bench's own results only, so they leave Nextflow runs
 
 ## Not settled yet
 
+- **BenShalomLabServer is left out** (`nextflow_nodes`). With the same settings and the same
+  well, Kilosort4 on the two towers agrees at a median 0.993 per unit (as close as the 5090
+  run twice, 0.998); the server agrees with either at 0.957 and with itself at 0.998
+  (about 1% fewer spikes). Its log parts from the towers' at the first clustering (2,670
+  clusters against 2,720-2,731). Its card is the same model, board and BIOS as labtower2's.
+  Ruled out on 2026-12-13: AVX-512 in PyTorch, NumPy, MKL and OpenBLAS; faiss's AVX-512
+  build (`FAISS_OPT_LEVEL=avx2`); the driver's PTX compiler (`CUDA_DISABLE_PTX_JIT=1`).
+  Left: its NVIDIA driver (580, closed module; the towers run 595 open), Xeon vs i9.
+
 - **Kilosort4's batch size.** Varda's 60000 does not fit a 12 GB card on a whole MaxTwo
   well (1,020 channels): it ran out of graphics memory on the RTX 3060 with 11.7 GB free.
   Measured on one well (KCNT1 240430 M07299 000059 well000) against the 5090 at 60000:
   batch 25000 on a 3060 gave the same spike count (888,554 vs 888,512) and a median
   per-unit agreement of 0.92; 20000 gave 0.81 and 30000 0.89 (30000 used 11.9 of 12 GB).
-  The same settings on the 5090 and a 3060 agree at 0.96, so the batch, not the card,
-  moves the result: every computer runs 25000, the 5090 too. To be confirmed with Varda.
+  At 25000 the 5090 and labtower2's 3060 agree at 0.993 and the 5090 itself agrees with
+  its own 60000 at 0.92, so the batch, not the card, moves the result: every computer
+  runs 25000, the 5090 too. To be confirmed with Varda.
 - **The stages' scientific settings** (`nextflow_stage_args`) are README_LOCAL.md's
   example; to be confirmed with Varda.
 - **The final bundle as the result to keep** is untested past sorting: the stages

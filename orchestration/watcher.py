@@ -203,12 +203,16 @@ class JobConfig:
     nextflow_cpus: int = 16
     nextflow_mem_gb: int = 32
     nextflow_hours: float = 24.0
-    # Nextflow jobs at once: each holds a GPU computer for hours. All three
-    # computers (the user, 2026-12-11).
-    nextflow_max_jobs: int = 3
-    # One computer for every Nextflow job, or blank for any of them. Kilosort4
-    # fits the 12 GB cards with nextflow_ks4_batch_size.
-    nextflow_node: str = ""
+    # Nextflow jobs at once: each holds a GPU computer for hours.
+    nextflow_max_jobs: int = 2
+    # The computers Nextflow jobs may use, one well on each at a time, or empty
+    # for any of them. The two towers only (the user, 2026-12-13): with the
+    # same settings their Kilosort4 sorts agree at a median 0.993 per unit,
+    # BenShalomLabServer's with either at 0.957 (it differs from the first
+    # clustering on; cause not found yet). The cluster client can name one
+    # computer but not leave one out, so the Bench picks one for each well.
+    # Kilosort4 fits the 12 GB cards with nextflow_ks4_batch_size.
+    nextflow_nodes: list = field(default_factory=lambda: ["benshalom-labtower1", "benshalom-labtower2"])
     # Kilosort4 waits for this much free GPU memory (labtower1's GPU is shared
     # with work outside Slurm), at most nextflow_gpu_wait_minutes. An idle
     # 12 GB card shows a little under 12 free.
@@ -221,8 +225,8 @@ class JobConfig:
     # Kilosort4's settings (in the pipeline checkout), passed as --params_file,
     # with batch_size replaced, the same on every computer. Varda's 60000 does
     # not fit a 12 GB card on a whole MaxTwo well; 25000 does, and agrees with
-    # it at a median 0.92 per unit (same well, 2026-12-11/12). The same
-    # settings on the 5090 and a 3060 agree at 0.96.
+    # it at a median 0.92 per unit (same well, 2026-12-11/12). At 25000 the
+    # 5090 and labtower2's 3060 agree at 0.993 (2026-12-13).
     nextflow_ks4_params: str = "scripts/params_no_motion.json"
     nextflow_ks4_batch_size: int = 25000
 
@@ -3852,9 +3856,10 @@ class Watcher:
                                "status": "done" if (bundles / f"{unit}.exported").is_dir() else "waiting"}
         return units
 
-    def _submit_nextflow_well(self, run_dir: Path, unit: str, u: dict) -> dict:
-        """Write one well's shared folder and submit its job. Its job id is in
-        what comes back; SlurmError when it was not (surely) taken."""
+    def _submit_nextflow_well(self, run_dir: Path, unit: str, u: dict, node: Optional[str]) -> dict:
+        """Write one well's shared folder and submit its job, to `node` or any
+        computer. Its job id is in what comes back; SlurmError when it was not
+        (surely) taken."""
         cfg = self.cfg
         project = cfg.project_of(run_dir)
         nas = cfg.slurm_nas_here.rstrip("/")
@@ -3886,12 +3891,12 @@ class Watcher:
             got = self._slurm().submit(
                 script, cpus=cfg.nextflow_cpus, mem_mib=int(cfg.nextflow_mem_gb * 1024),
                 minutes=max(1, int(round(cfg.nextflow_hours * 60))), gpu=True,
-                node=cfg.nextflow_node or None, name=f"mea-nf-{unit}"[:120])
+                node=node, name=f"mea-nf-{unit}"[:120])
         except slurm_backend.SlurmError as exc:
             if not exc.uncertain:
                 self._remove_cluster_out(out)
             raise
-        return {"job_id": str(got.get("job_id") or ""), "token": token,
+        return {"job_id": str(got.get("job_id") or ""), "token": token, "sent_to": node,
                 "job_log": got.get("log") or "", "offset": 0, "sent_at": _now()}
 
     def _run_nextflow(self, run_dir: Path, key: str, label: str, log_path: Path,
@@ -3954,15 +3959,22 @@ class Watcher:
                     except slurm_backend.SlurmError as exc:
                         LOG.warning("%s: cancelling Nextflow job %s: %s", run_dir.name, u["job_id"], exc)
                     say(f"{n}: cancel asked for (job {u['job_id']})")
-            # Send the next wells.
+            # Send the next wells, each to a listed computer none of this
+            # date's wells is on.
             if reason is None:
                 for n, u in units.items():
                     if len(active) >= max(1, cfg.nextflow_max_jobs):
                         break
                     if u["status"] != "waiting":
                         continue
+                    node = None
+                    if cfg.nextflow_nodes:
+                        taken = {a.get("sent_to") for a in active.values()}
+                        node = next((c for c in cfg.nextflow_nodes if c not in taken), None)
+                        if node is None:
+                            break
                     try:
-                        u.update(self._submit_nextflow_well(run_dir, n, u), status="queued")
+                        u.update(self._submit_nextflow_well(run_dir, n, u, node), status="queued")
                     except slurm_backend.SlurmError as exc:
                         u.update(status="failed", error=(
                             f"the cluster may or may not have taken it ({exc}); check the cluster queue "
@@ -3972,7 +3984,8 @@ class Watcher:
                         continue
                     # The job id first, so a restart follows it instead of sending it twice.
                     self.state.update(key, nf_units=units)
-                    say(f"{n}: sent as cluster job {u['job_id']} (log: {unit_log(n).name})")
+                    say(f"{n}: sent as cluster job {u['job_id']}" + (f" to {node}" if node else "")
+                        + f" (log: {unit_log(n).name})")
                     active[n] = u
             # Follow the wells in flight.
             for n, u in list(active.items()):

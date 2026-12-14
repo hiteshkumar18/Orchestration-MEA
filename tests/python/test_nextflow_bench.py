@@ -46,7 +46,7 @@ class NextflowBench(Base):
 
     def cfg(self, **kw):
         kw = {"nextflow_enabled": True, "nextflow_root": str(self.nf_root),
-              "nextflow_output_dir": str(self.nf_out), "nextflow_node": "", "run_activity": False, **kw}
+              "nextflow_output_dir": str(self.nf_out), "nextflow_nodes": [], "run_activity": False, **kw}
         return super().cfg(**kw)
 
     def project(self, name, dates):
@@ -100,13 +100,27 @@ class NextflowBench(Base):
                          [(True, 16, 32 * 1024, 24 * 60)] * 2)
         self.assertEqual(sorted(j["name"] for j in jobs), ["mea-nf-" + self.W0, "mea-nf-" + self.W1])
 
-    def test_its_jobs_go_to_the_computer_set_for_them(self):
+    def test_its_wells_go_to_the_computers_listed_one_on_each(self):
         d = self.project("B6J", ["260901"]) / "260901"
-        os.environ["FAKE_SLURM_NODES"] = "node-a,node-b"
-        w = self.make(nextflow_node="node-b")
+        os.environ["FAKE_SLURM_NODES"] = "node-a,node-b,node-c"
+        three = self.nodes() + [{**self.nodes()[1], "node": "node-c"}]
+        w = self.make(slurm_nodes=three, nextflow_nodes=["node-b", "node-c"], nextflow_max_jobs=3)
         w.queue_folders([str(d)], lane="nextflow")
         self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "done", 90), self.st(w, d))
-        self.assertEqual({j["want_node"] for j in self.jobs_sent()}, {"node-b"})
+        self.assertEqual(sorted(j["want_node"] for j in self.jobs_sent()), ["node-b", "node-c"])
+        self.assertIn("to node-b", Path(self.st(w, d)["log"]).read_text())
+
+    def test_one_computer_listed_takes_one_well_at_a_time(self):
+        d = self.project("B6J", ["260901"]) / "260901"
+        os.environ["FAKE_SLURM_NODES"] = "node-a,node-b"
+        os.environ["FAKE_NF_SECONDS"] = "2"
+        w = self.make(nextflow_nodes=["node-b"], nextflow_max_jobs=2)
+        w.queue_folders([str(d)], lane="nextflow")
+        self.assertTrue(self.wait_for(lambda: len(self.jobs_sent()) >= 1, 30))
+        time.sleep(1.5)
+        self.assertEqual(len(self.jobs_sent()), 1, "the second well waits for the first")
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "done", 90), self.st(w, d))
+        self.assertEqual([j["want_node"] for j in self.jobs_sent()], ["node-b", "node-b"])
 
     def test_wells_already_analysed_are_kept(self):
         d = self.project("B6J", ["260901"]) / "260901"

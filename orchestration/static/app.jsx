@@ -1041,7 +1041,7 @@ function ClusterSettings({cfg,setT,shared,toast,sorting}){
               <div className="f"><label className="f-l" htmlFor="cl-nfout">Nextflow results folder</label>
                 <input id="cl-nfout" className="inp mono" value={cfg.nextflow_output_dir||""} onChange={e=>setT("nextflow_output_dir",e.target.value)}/>
                 <span className="hint-s">Each date in &lt;project&gt;/&lt;date&gt;: every well’s final bundle and Nextflow’s own reports.</span></div>
-              {num("nextflow_max_jobs","Nextflow dates on the cluster at once","Each holds a computer and its graphics card for hours.",1,3)}
+              {num("nextflow_max_jobs","Nextflow wells on the cluster at once","Each holds a computer and its graphics card for hours, one well per computer: labtower1 and labtower2.",1,3)}
             </div>}
             {cfg.nextflow_enabled&&(cfg.nextflow_problems||[]).length>0&&<div style={{marginTop:10}}>
               <Callout kind="amber" icon={<Alert s={17}/>}>{cfg.nextflow_problems.join(" ")}</Callout></div>}

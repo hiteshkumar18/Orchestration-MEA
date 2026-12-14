@@ -2618,7 +2618,7 @@ function ClusterSettings({
     onChange: e => setT("nextflow_output_dir", e.target.value)
   }), React.createElement("span", {
     className: "hint-s"
-  }, "Each date in <project>/<date>: every well\u2019s final bundle and Nextflow\u2019s own reports.")), num("nextflow_max_jobs", "Nextflow dates on the cluster at once", "Each holds a computer and its graphics card for hours.", 1, 3)), cfg.nextflow_enabled && (cfg.nextflow_problems || []).length > 0 && React.createElement("div", {
+  }, "Each date in <project>/<date>: every well\u2019s final bundle and Nextflow\u2019s own reports.")), num("nextflow_max_jobs", "Nextflow wells on the cluster at once", "Each holds a computer and its graphics card for hours, one well per computer: labtower1 and labtower2.", 1, 3)), cfg.nextflow_enabled && (cfg.nextflow_problems || []).length > 0 && React.createElement("div", {
     style: {
       marginTop: 10
     }
