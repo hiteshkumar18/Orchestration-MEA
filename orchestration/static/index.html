@@ -487,6 +487,65 @@ details.adv[open]>summary .chev{transform:rotate(90deg)}
 .rise{animation:none}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 .foot{margin-top:50px;font-size:12px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap}
+/* The recording choices share the site's light and dark colour tokens. */
+.top,.login .brand{background:radial-gradient(circle at 2px 2px,#96caff19 1.25px,transparent 1.5px) 0 0/14px 14px,
+  linear-gradient(112deg,#10213a 18%,#163b5a 75%,#133247);color:#fff;border:0;border-radius:17px;padding:21px 24px}
+.brand{display:flex;align-items:center;gap:10px;letter-spacing:-.035em;font-size:25px}
+.brand svg{color:#78e3cd}
+.top .brand-sub{color:#cadcef;margin-left:35px;font-weight:500;letter-spacing:.03em}
+.top .btn:not(.red),.top .livechip,.top .me{color:#fff;background:#112b46;border-color:#ffffff40}
+.top .me{background:transparent;border:0;padding:0;overflow-wrap:anywhere}
+.top .livechip b{color:inherit}
+.top .btn:not(.red):hover{background:#304e6b}
+.top .dot{outline:1px solid #fff7}
+.top :focus-visible{outline-color:#99eaff}
+.top .ctrl{min-width:0}
+.test-mode{font-size:13px;color:#ffebbb}
+.tabs{margin:6px 0 30px;gap:6px}
+.tab[aria-selected="true"]{color:var(--cool);border-bottom-color:currentColor}
+.login .brand{margin:-4px -4px 14px}
+.start{margin-bottom:24px}
+.start-head,.pipeline-choice,.pipeline-choice label{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.start-head{justify-content:space-between;margin:0 0 19px}
+.start-head h2{font-size:clamp(27px,3vw,36px);font-weight:600;line-height:1.16;letter-spacing:-.04em;margin:0}
+.start p{margin:6px 0 0;color:var(--muted);font-size:16px}
+.choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(365px,100%),1fr));gap:16px}
+.pipe{--accent:var(--ok);--tint:var(--ok-soft);position:relative;isolation:isolate;overflow:hidden;
+  display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:6px;cursor:pointer;
+  padding:22px 30% 22px 24px;border-radius:16px;border:1px solid color-mix(in srgb,var(--accent) 24%,var(--rule));
+  background:linear-gradient(107deg,var(--panel) 28%,var(--tint));color:var(--ink-2);
+  box-shadow:0 4px 10px #14294106;transition:border-color .15s,box-shadow .15s}
+.pipe.nf{--accent:var(--cool);--tint:var(--cool-soft)}
+.pipe:hover:enabled{border-color:var(--accent);box-shadow:0 6px 22px color-mix(in srgb,var(--accent) 13%,transparent)}
+.pipe:disabled{cursor:default;filter:grayscale(1)}
+.pipe strong{color:var(--ink);font-size:clamp(22px,2.25vw,28px);font-weight:600;line-height:1.15;letter-spacing:-.035em}
+.pipe-tag{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.09em;color:var(--accent)}
+.signal-art{position:absolute;right:3%;width:25%;top:50%;transform:translateY(-50%);color:var(--accent);z-index:-1}
+.choose{margin-top:auto;padding-top:12px;color:var(--accent);font-weight:600;display:flex;align-items:center;gap:5px}
+.start .both{display:flex;margin:8px auto;color:var(--cool)}
+.pipeline-choice{margin-bottom:14px;background:var(--panel);padding:16px;border:1px solid var(--rule);border-radius:var(--r)}
+.pipeline-choice label{font-weight:600}
+.pipeline-choice .sel{max-width:100%}
+.pipeline-choice [role=status]{overflow-wrap:anywhere;color:var(--warn)}
+.runcard{overflow-wrap:anywhere;min-width:0}
+.runcards{grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr))}
+.runcard .hint-s{font-size:13px}
+@media(min-width:880px){
+  .runcard:only-child{display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,34%);column-gap:32px}
+  .runcard:only-child .bar{grid-column:2;grid-row:1;align-self:center}
+  .runcard:only-child .rc-meta{grid-column:2;grid-row:2}
+  .runcard:only-child .hint-s{grid-column:1}
+}
+@media(max-width:760px){
+  .top{padding:15px;gap:12px}
+  .top .ctrl{gap:6px}
+  .tabs{gap:0;margin-bottom:18px}
+  .tab{padding:10px 8px}
+  .pipe{padding:17px 24% 17px 17px}
+  .signal-art{width:19%}
+  .choices{gap:10px}
+  .sticky{max-height:58vh;overflow:auto}
+}
 </style>
 </head>
 <body>

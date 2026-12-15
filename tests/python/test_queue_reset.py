@@ -83,7 +83,8 @@ class QueueResetTest(unittest.TestCase):
         self.assertEqual(res["stopping"], [self.key(a)])
         self.assertTrue(self.wait_for(lambda: self.status(a) == "held", timeout=20))
         self.assertLess(time.time() - t0, 15, "a stop should take seconds, not minutes")
-        self.assertEqual(self.w._active[JOB_ACTIVITY], 0)
+        # The held state is published before the worker releases its slot.
+        self.assertTrue(self.wait_for(lambda: self.w._active[JOB_ACTIVITY] == 0))
         self.assertEqual(self.history_status(a), ["held"])
 
     def test_interrupted_run_is_held_and_not_picked_up(self):
@@ -175,9 +176,8 @@ class QueueResetTest(unittest.TestCase):
         self.assertTrue(self.wait_for(lambda: self.status(a) == "running"))
         self.w.reset_queue()
         self.assertTrue(self.wait_for(lambda: self.status(a) == "held", timeout=20))
-        time.sleep(0.5)
+        self.assertTrue(self.wait_for(lambda: self.w.batches()[0]["finished"]))
         self.assertEqual(fired, [])
-        self.assertTrue(self.w.batches()[0]["finished"])
 
     # ------------------------------------------------- start with interrupted
     def test_start_can_keep_interrupted_dates_on_hold(self):

@@ -205,14 +205,13 @@ class JobConfig:
     nextflow_hours: float = 24.0
     # Nextflow jobs at once: each holds a GPU computer for hours.
     nextflow_max_jobs: int = 2
-    # The computers Nextflow jobs may use, one well on each at a time, or empty
-    # for any of them. The two towers only (the user, 2026-12-13): with the
+    # The computers Nextflow jobs may use, one well on each at a time.
+    # Never submit without a tower reservation. The two towers only (the user, 2026-12-13): with the
     # same settings their Kilosort4 sorts agree at a median 0.993 per unit,
     # BenShalomLabServer's with either at 0.957 (it differs from the first
     # clustering on; cause not found yet). The cluster client can name one
     # computer but not leave one out, so the Bench picks one for each well.
-    # Kilosort4 fits the 12 GB cards with nextflow_ks4_batch_size.
-    nextflow_nodes: list = field(default_factory=lambda: ["benshalom-labtower1", "benshalom-labtower2"])
+    nextflow_nodes: list = field(default_factory=lambda: list(nextflow_lane.TOWERS))
     # Kilosort4 waits for this much free GPU memory (labtower1's GPU is shared
     # with work outside Slurm), at most nextflow_gpu_wait_minutes. An idle
     # 12 GB card shows a little under 12 free.
@@ -224,9 +223,10 @@ class JobConfig:
         "--preprocessing_args=--motion skip --denoising cmr", "--torch_device", "cuda"])
     # Kilosort4's settings (in the pipeline checkout), passed as --params_file,
     # with batch_size replaced, the same on every computer. Varda's 60000 does
-    # not fit a 12 GB card on a whole MaxTwo well; 25000 does, and agrees with
+    # did not fit the KCNT1 test on a 12 GB card. On that well 25000 agreed with
     # it at a median 0.92 per unit (same well, 2026-12-11/12). At 25000 the
-    # 5090 and labtower2's 3060 agree at 0.993 (2026-12-13).
+    # 5090 and labtower2's 3060 agree at 0.993 (2026-12-13). Some wells still
+    # exhaust the 3060. Do not silently alter sorting parameters on retry.
     nextflow_ks4_params: str = "scripts/params_no_motion.json"
     nextflow_ks4_batch_size: int = 25000
 
@@ -578,16 +578,27 @@ class JobConfig:
             errs.append("The Nextflow lane runs on the cluster: set “Where analyses run” to the cluster.")
         if not (Path(self.nextflow_root) / "mea_env.sh").is_file():
             errs.append(f"No Nextflow setup at {self.nextflow_root} (mea_env.sh).")
+        configured = {n["node"] for n in self.slurm_nodes}
+        if not self.nextflow_nodes or any(n not in nextflow_lane.TOWERS or n not in configured
+                                         for n in self.nextflow_nodes):
+            errs.append("Choose labtower1 or labtower2 for Nextflow and check its cluster settings.")
         out = Path(self.nextflow_output_dir or "")
         if not self.nextflow_output_dir or not out.is_absolute():
             errs.append("Give the Nextflow results folder as a full path.")
-        elif self.output_dir and path_is_within(out, self.output_dir):
-            errs.append("The Nextflow results folder must not be inside the Bench's results folder.")
+        elif any(root and (path_is_within(out, root) or path_is_within(root, out))
+                 for root in (self.output_dir, self.activity_out)):
+            errs.append("Neither pipeline’s results folder can be inside the other.")
+        elif self.unsafe_nextflow_output(out):
+            errs.append("Nextflow results must be outside the recordings folder and the NAS.")
         if not 1 <= self.nextflow_cpus <= 24 or not 1 <= self.nextflow_mem_gb <= 48:
             errs.append("A Nextflow job can ask for at most 24 CPUs and 48 GB (one cluster computer).")
         if not 0.1 <= self.nextflow_hours <= 24:
             errs.append("The cluster allows a job at most 24 hours.")
         return errs
+
+    def unsafe_nextflow_output(self, path: Path) -> bool:
+        sources = [self.slurm_nas_here, "/mnt/benshalom-nas", "/mnt/ben-shalom_nas", *self.input_roots()]
+        return any(root and path_is_within(path, root) for root in sources)
 
     def validate_cluster(self) -> list[str]:
         """What running Network analyses on the cluster needs."""
@@ -1271,6 +1282,7 @@ class Watcher:
         return {
             "watch_dir": entry["path"] if entry else (str(Path(folder).parent) if folder else ""),
             "output_dir": c.output_dir,
+            "nextflow_ks4_batch_size": c.nextflow_ks4_batch_size,
             "run_network": c.run_network, "run_activity": c.run_activity,
             "spike_sorting": not c.driver_options.get("skip_spikesorting"),
             "nwb_convert": c.nwb_convert, "nwb_compression": c.nwb_compression,
@@ -2176,6 +2188,15 @@ class Watcher:
         own_cfg = copy.deepcopy(self.cfg)
         key = self.state_key(run_dir.resolve(), job)
         label = JOB_LABELS.get(job, job)
+        if job == JOB_NEXTFLOW:
+            # Validate before creating even the log beside the results.
+            dest = Path(own_cfg.result_dir_for(run_dir, job) or ".")
+            problems = own_cfg.nextflow_problems()
+            if backfill or own_cfg.unsafe_nextflow_output(dest) or path_is_within(dest, run_dir.parent):
+                problems.append("Nextflow needs a manually selected date and a separate results folder.")
+            if problems:
+                self._fail_before_start(run_dir, job, key, " ".join(problems))
+                return
         # A redo cut short by a restart or a hold is still a redo when it is
         # picked up again; otherwise its finished wells would be kept.
         prev = self.state.get(key)
@@ -3853,20 +3874,28 @@ class Watcher:
             for well in wells:
                 unit = nextflow_lane.unit_name(project, date, rel.parts[0], rel.parts[-2], well or "")
                 units[unit] = {"rel": str(rel), "well": well,
-                               "status": "done" if (bundles / f"{unit}.exported").is_dir() else "waiting"}
+                               "status": "done" if nextflow_lane.complete_bundle(
+                                   bundles / f"{unit}.exported", unit) else "waiting"}
         return units
 
     def _submit_nextflow_well(self, run_dir: Path, unit: str, u: dict, node: Optional[str]) -> dict:
-        """Write one well's shared folder and submit its job, to `node` or any
-        computer. Its job id is in what comes back; SlurmError when it was not
+        """Write one well's shared folder and submit its job, to the chosen
+        tower. Its job id is in what comes back; SlurmError when it was not
         (surely) taken."""
         cfg = self.cfg
         project = cfg.project_of(run_dir)
         nas = cfg.slurm_nas_here.rstrip("/")
-        token = slurm_backend.token_for(project, run_dir.name, "nf" + uuid.uuid4().hex[:10])
+        if node not in nextflow_lane.TOWERS or node not in cfg.nextflow_nodes:
+            raise slurm_backend.SlurmError("Nextflow needs an available lab tower.")
+        token = slurm_backend.token_for(project[:60], run_dir.name[:30], "nf" + uuid.uuid4().hex[:10])
         out = self._cluster_out(token)
         try:
+            if cfg.unsafe_nextflow_output(out):
+                raise ValueError("The shared folder overlaps input data.")
             out.mkdir(parents=True)
+        except (OSError, ValueError) as exc:
+            raise slurm_backend.SlurmError(f"could not create a new job folder {out}: {exc}")
+        try:
             spec = nextflow_lane.spec(
                 project=project, date=run_dir.name,
                 recordings=[{"rel": u["rel"], "wells": [u["well"]] if u["well"] else None}],
@@ -3880,7 +3909,8 @@ class Watcher:
                 nextflow_root=cfg.nextflow_root, need_mib=int(cfg.nextflow_gpu_free_gb * 1024),
                 wait_s=int(cfg.nextflow_gpu_wait_minutes * 60))
             script = nextflow_lane.job_script(
-                token=token, project=project, date=run_dir.name, nodes=cfg.slurm_nodes,
+                token=token, project=project, date=run_dir.name,
+                nodes=[n for n in cfg.slurm_nodes if n["node"] == node],
                 nas_rel=str(run_dir.relative_to(nas)), recordings=[u["rel"]],
                 scratch_root=cfg.slurm_scratch_dir, results_root=cfg.slurm_results_dir,
                 nextflow_root=cfg.nextflow_root, hdf5_plugin_path=cfg.slurm_hdf5_plugin_path)
@@ -3907,7 +3937,7 @@ class Watcher:
         restart follows its wells again, `adopt`)."""
         cfg = self.cfg
         e = self.state.get(key)
-        units: dict = e.get("nf_units") or {}
+        units: dict = copy.deepcopy(e.get("nf_units") or {})
         if not (adopt and units):
             problems = cfg.nextflow_problems()
             nas = cfg.slurm_nas_here.rstrip("/")
@@ -3923,7 +3953,7 @@ class Watcher:
             if problems:
                 self._fail_before_start(run_dir, JOB_NEXTFLOW, key, " ".join(problems))
                 return False
-            self.state.update(key, nf_units=units, status="queued")
+            self.state.update(key, nf_units=copy.deepcopy(units), status="queued", started_at=None)
             done = sum(u["status"] == "done" for u in units.values())
             with open(log_path, "w") as fh:
                 fh.write(f"Nextflow: {len(units)} well(s), one cluster job each"
@@ -3942,6 +3972,7 @@ class Watcher:
         poll = max(1, cfg.slurm_poll_seconds)
         stall_s = max(0, cfg.stall_minutes) * 60
         started = time.time()
+        first_start = None
         reason: Optional[str] = None
         quiet: dict[str, tuple[int, float]] = {}
         while True:
@@ -3983,7 +4014,7 @@ class Watcher:
                         say(f"{n}: not sent — {u['error']}")
                         continue
                     # The job id first, so a restart follows it instead of sending it twice.
-                    self.state.update(key, nf_units=units)
+                    self.state.update(key, nf_units=copy.deepcopy(units))
                     say(f"{n}: sent as cluster job {u['job_id']}" + (f" to {node}" if node else "")
                         + f" (log: {unit_log(n).name})")
                     active[n] = u
@@ -4018,7 +4049,17 @@ class Watcher:
                             pass
                 if state in slurm_backend.TERMINAL or state == "LOST":
                     self._end_nextflow_well(run_dir, n, u, state, st, node, unit_log(n), say)
-            self.state.update(key, nf_units=units, **self._nextflow_progress(units))
+            progress = self._nextflow_progress(units)
+            # Count from the first well that started, including after a restart.
+            if first_start is None:
+                first_start = min((u["started_at"] for u in units.values() if u.get("started_at")), default=None)
+                if first_start:
+                    progress["started_at"] = first_start
+                    started = datetime.fromisoformat(first_start).timestamp()
+            # A poll with no change should not add another identical history step.
+            old = self.state.get(key)
+            self.state.update(key, nf_units=copy.deepcopy(units),
+                              **{k: v for k, v in progress.items() if old.get(k) != v})
             if not any(u["status"] in self.NF_ACTIVE or (u["status"] == "waiting" and reason is None)
                        for u in units.values()):
                 break
@@ -4060,8 +4101,7 @@ class Watcher:
                 rc = int(code.split(":")[0])
         self._sweep_left_scratch(run_dir, node, u["token"], log, rc)
         copied = self._pull_cluster_results(run_dir, out, JOB_NEXTFLOW)
-        if copied is not None:
-            self._remove_cluster_out(out)
+        bundle = Path(self.cfg.result_dir_for(run_dir, JOB_NEXTFLOW)) / "bundles" / f"{unit}.exported"
         error = None
         if u.get("stalled"):
             error = u["stalled"]
@@ -4077,9 +4117,26 @@ class Watcher:
             error = "cancelled on the cluster"
         elif rc != 0:
             error = f"Nextflow stopped with exit code {rc}; its reports are in nextflow/{u['token']}/"
+            try:
+                with log.open("rb") as stream:
+                    stream.seek(max(0, log.stat().st_size - 65536))
+                    tail = stream.read()
+                    if b"Preprocessing incomplete" in tail:
+                        error = (f"Nextflow could not prepare this well for spike sorting. "
+                                 f"Check nextflow/{u['token']}/stage-errors.log.")
+                    elif b"CUDA out of memory" in tail:
+                        error = (f"The graphics card on {node} ran out of memory. "
+                                 "Ask the Pipeline Maintaining Person to check the well before retrying. "
+                                 f"Reports: nextflow/{u['token']}/")
+            except OSError:
+                pass
         if copied is None:
             error = f"results could not be copied from the cluster; they are kept in {out}" + (
                 f" ({error})" if error else "")
+        elif not error and not nextflow_lane.complete_bundle(bundle, unit):
+            error = f"Nextflow did not return a complete result for {unit}. Check the files in {out}."
+        else:
+            self._remove_cluster_out(out)
         u.update(status="failed" if error else "done", error=error, completed_at=_now(),
                  returncode=rc, node=node)
         say(f"{unit}: {'failed — ' + error if error else 'done'}")
@@ -4368,7 +4425,8 @@ class Watcher:
         root = Path(self.cfg.slurm_results_dir)
         try:
             target = out.resolve()
-            if target.parent != root.resolve() or not re.fullmatch(r"[A-Za-z0-9_.-]+", target.name):
+            if (out.is_symlink() or target.parent != root.resolve() or self.cfg.unsafe_nextflow_output(target)
+                    or not re.fullmatch(r"[A-Za-z0-9_.-]+", target.name)):
                 LOG.error("Refusing to delete %s: not a job folder inside %s", out, root)
                 return
             if any(target == r or r in target.parents or target in r.parents
@@ -4470,7 +4528,14 @@ class Watcher:
     # -- queueing ------------------------------------------------------------ #
     TERMINAL = {"done", "failed"}
 
-    def inspect_folders(self, paths: list[str]) -> list[dict]:
+    def _jobs_for_lane(self, folder: Path, lane: str) -> list[str]:
+        jobs = [j for j in self.jobs_for(folder) if j in LANES[lane]]
+        if JOB_NEXTFLOW in LANES[lane] and find_recordings(
+                folder, self.cfg.h5_glob, self.cfg.subfolder_for(JOB_NEXTFLOW)):
+            jobs.append(JOB_NEXTFLOW)
+        return jobs
+
+    def inspect_folders(self, paths: list[str], lane: str = "standard") -> list[dict]:
         """What would happen to each folder if it were queued now.
 
         Lets the UI show "already analysed" before anything is started, rather
@@ -4486,7 +4551,7 @@ class Watcher:
                 row["note"] = "folder not found"
                 out.append(row)
                 continue
-            jobs = self.jobs_for(d)
+            jobs = self._jobs_for_lane(d, lane)
             if not jobs:
                 row["note"] = "no recording found for the enabled analyses"
                 out.append(row)
@@ -4526,10 +4591,18 @@ class Watcher:
             out = str(Path(prev["settings"]["output_dir"]) / Path(run_dir).parent.name
                       / Path(run_dir).name)
         out = out or self.cfg.result_dir_for(run_dir, job)
+        exists = bool(out) and Path(out).is_dir()
+        if exists and job == JOB_NEXTFLOW:
+            # Reports alone can survive a failed copy. The dispatcher checks
+            # each manifest in full when this date actually runs.
+            bundles = Path(out) / "bundles"
+            units = entry.get("nf_units") or {}
+            exists = (all((bundles / f"{unit}.exported" / "bundle.json").is_file() for unit in units)
+                      if units else any(bundles.glob("*.exported/bundle.json")))
         return {"by": prev.get("started_by") or entry.get("started_by"),
                 "email": prev.get("started_by_email") or entry.get("started_by_email"),
                 "finished": prev.get("completed_at") or entry.get("completed_at"),
-                "output": out, "output_exists": bool(out) and Path(out).is_dir()}
+                "output": out, "output_exists": exists}
 
     def _in_flight_by(self, key: str) -> Optional[dict]:
         """Who started a run that is waiting or running now, if it is."""
@@ -4589,10 +4662,7 @@ class Watcher:
             if not d.is_dir():
                 skipped.append({"path": str(d), "reason": "folder not found"})
                 continue
-            jobs = [j for j in self.jobs_for(d) if j in LANES[lane]]
-            if JOB_NEXTFLOW in LANES[lane] and find_recordings(
-                    d, self.cfg.h5_glob, self.cfg.subfolder_for(JOB_NEXTFLOW)):
-                jobs.append(JOB_NEXTFLOW)
+            jobs = self._jobs_for_lane(d, lane)
             if not jobs:
                 skipped.append({"path": str(d),
                                 "reason": "no recording for the enabled analyses"})
@@ -4698,8 +4768,11 @@ class Watcher:
             if key in self._hand_queued:
                 self._hand_queued.discard(key)
                 return
+        if key.endswith(f"::{JOB_NEXTFLOW}"):
+            return
         folder = key.split("::")[0]
-        entries = {k: e for k, e in self.state.all().items() if k.split("::")[0] == folder}
+        entries = {k: e for k, e in self.state.all().items()
+                   if k.split("::")[0] == folder and not k.endswith(f"::{JOB_NEXTFLOW}")}
         if any(e.get("status") in self.IN_FLIGHT for e in entries.values()):
             return
         if not any(e.get("status") == "done" for e in entries.values()):

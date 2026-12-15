@@ -24,6 +24,9 @@ from watcher import JOB_ACTIVITY, JOB_NETWORK, JOB_NEXTFLOW, LANES
 class NextflowBench(Base):
     def setUp(self):
         super().setUp()
+        towers = mock.patch("nextflow_lane.TOWERS", ("node-a", "node-b", "node-c"))
+        towers.start()
+        self.addCleanup(towers.stop)
         bin_ = self.root / "nf-bin"
         bin_.mkdir()
         (bin_ / "nextflow").write_text(FAKE_NEXTFLOW.replace("/usr/bin/env python3", sys.executable))
@@ -46,7 +49,7 @@ class NextflowBench(Base):
 
     def cfg(self, **kw):
         kw = {"nextflow_enabled": True, "nextflow_root": str(self.nf_root),
-              "nextflow_output_dir": str(self.nf_out), "nextflow_nodes": [], "run_activity": False, **kw}
+              "nextflow_output_dir": str(self.nf_out), "nextflow_nodes": ["node-a", "node-b"], "run_activity": False, **kw}
         return super().cfg(**kw)
 
     def project(self, name, dates):
@@ -126,12 +129,15 @@ class NextflowBench(Base):
         d = self.project("B6J", ["260901"]) / "260901"
         kept = self.nf_out / "B6J" / "260901" / "bundles" / f"{self.W0}.exported"
         kept.mkdir(parents=True)
-        (kept / "bundle.json").write_text("from before")
+        (kept / "data").mkdir()
+        (kept / "data" / "result").write_text("from before")
+        (kept / "bundle.json").write_text(json.dumps({
+            "unit_id": self.W0, "stage": "exported", "files": {"result": {"bytes": 11}}}))
         w = self.make()
         w.queue_folders([str(d)], lane="nextflow")
         self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") == "done", 90), self.st(w, d))
         self.assertEqual([j["name"] for j in self.jobs_sent()], ["mea-nf-" + self.W1])
-        self.assertEqual((kept / "bundle.json").read_text(), "from before")
+        self.assertEqual((kept / "data" / "result").read_text(), "from before")
 
     def test_a_failed_well_is_named_and_the_others_come_back(self):
         d = self.project("B6J", ["260901"]) / "260901"
@@ -202,6 +208,77 @@ class NextflowBench(Base):
         self.assertIn("switched off", self.st(w, d).get("error"))
         self.assertFalse((self.fake_dir / "state").exists())
         self.assertEqual(self.submitted(), 0)
+
+    def test_each_pipeline_checks_its_own_jobs(self):
+        d = self.project("B6J", ["260901"]) / "260901"
+        w = self.make()
+        for lane, expected in (("standard", [JOB_NETWORK]), ("nextflow", [JOB_NEXTFLOW]),
+                               ("both", [JOB_NETWORK, JOB_NEXTFLOW])):
+            row, = w.inspect_folders([str(d)], lane=lane)
+            self.assertEqual([j["job"] for j in row["jobs"]], expected)
+        self.assertEqual(self.jobs_sent(), [])
+
+    def test_only_explicit_configured_towers_and_separate_output(self):
+        for nodes in ([], ["BenShalomLabServer"], ["node-c"], ["node-a", "unknown"]):
+            with self.subTest(nodes=nodes):
+                self.assertIn("labtower", " ".join(self.cfg(nextflow_nodes=nodes).nextflow_problems()))
+        self.assertIn("NAS", " ".join(self.cfg(nextflow_output_dir=str(self.lab / "results")).nextflow_problems()))
+
+    def test_exit_zero_without_a_complete_export_is_a_failure(self):
+        d = self.project("B6J", ["260901"]) / "260901"
+        w = self.make()
+        out = self.shared / "test-missing"
+        out.mkdir(parents=True)
+        (out / "exit_code").write_text("0")
+        u = {"token": out.name}
+        w._end_nextflow_well(d, self.W0, u, "COMPLETED", {}, "node-a", out / "log", lambda msg: None)
+        self.assertEqual(u["status"], "failed")
+        self.assertIn("complete result", u["error"])
+        self.assertTrue(out.is_dir())
+
+    def test_failed_stage_explains_why_to_the_person_who_queued_it(self):
+        d = self.project("B6J", ["260901"]) / "260901"
+        w = self.make()
+        for token, reason, expected in (("gpu", "CUDA out of memory", "graphics card"),
+                                        ("prep", "Preprocessing incomplete for block0", "stage-errors.log")):
+            out = self.shared / token
+            out.mkdir(parents=True)
+            (out / "exit_code").write_text("1")
+            log = self.root / f"{token}.log"
+            log.write_text(reason)
+            u = {"token": token}
+            w._end_nextflow_well(d, self.W0, u, "FAILED", {}, "node-b", log, lambda msg: None)
+            self.assertEqual(u["status"], "failed")
+            self.assertIn(expected, u["error"])
+
+    def test_shared_folder_collision_keeps_previous_data(self):
+        import slurm_backend
+        d = self.project("B6J", ["260901"]) / "260901"
+        w = self.make()
+        out = self.shared / "old"
+        out.mkdir(parents=True)
+        (out / "previous").write_text("keep")
+        with mock.patch.object(slurm_backend, "token_for", return_value=out.name):
+            with self.assertRaises(slurm_backend.SlurmError):
+                w._submit_nextflow_well(d, self.W0, {}, "node-a")
+        self.assertEqual((out / "previous").read_text(), "keep")
+        self.assertEqual(self.jobs_sent(), [])
+
+    def test_nextflow_details_count_only_its_wells_and_show_only_its_outputs(self):
+        import api
+        w = self.make()
+        run = dict(key="date::nextflow", id=7, status="running", job=JOB_NEXTFLOW,
+                   folder="/lab/P/260901", output_dir=str(self.nf_out / "P/260901"))
+        w.history = mock.Mock()
+        w.history.current_run_id.return_value = 7
+        with mock.patch.object(api, "get_watcher", return_value=w), mock.patch.object(api, "api_reports") as reports:
+            with mock.patch.object(w.state, "get", return_value={"nf_units": {
+                    self.W0: {"status": "done"}, self.W1: {"status": "running"}}}):
+                detail = api._run_detail(run)
+                self.assertEqual(detail["progress"]["fraction"], 0.5)
+                self.assertIn(str(self.nf_out / "P/260901/bundles"), str(detail["outputs"]))
+                self.assertIsNone(api._run_detail(dict(run, id=6))["progress"])
+                reports.assert_not_called()
 
     def test_its_problems_are_named(self):
         c = self.cfg()

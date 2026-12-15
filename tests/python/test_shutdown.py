@@ -72,6 +72,16 @@ class ShutdownCase(unittest.TestCase):
 
 
 class LifecycleTest(ShutdownCase):
+    def test_second_signal_while_logging_does_not_reenter_the_logger(self):
+        from unittest.mock import patch
+        with patch.object(lifecycle.LOG, "warning") as log:
+            def second_signal(*_):
+                self.assertTrue(lifecycle.SHUTDOWN.is_set())
+                lifecycle.begin_shutdown("again")
+            log.side_effect = second_signal
+            lifecycle.begin_shutdown("first")
+            log.assert_called_once()
+
     def test_run_returns_what_the_child_wrote(self):
         rc, out, err = lifecycle.run([sys.executable, "-c", "import sys; print('out'); "
                                       "print('err', file=sys.stderr); sys.exit(3)"], timeout=30)

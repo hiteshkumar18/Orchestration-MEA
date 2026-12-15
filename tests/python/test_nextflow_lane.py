@@ -47,9 +47,14 @@ if os.environ.get("FAKE_NF_FAIL_UNIT") in units:
 for u in units:
     b = Path(opt("--results_path")) / "export" / "bundles" / f"{u}.exported"
     (b / "data").mkdir(parents=True)
-    (b / "bundle.json").write_text(json.dumps({"unit": u}))
+    (b / "bundle.json").write_text(json.dumps({"unit_id": u, "stage": "exported",
+        "files": {"units.nwb": {"bytes": 1000}}}))
     (b / "data" / "units.nwb").write_bytes(b"n" * 1000)
 Path(opt("-with-trace")).write_text("task_id\tname\n")
+if os.environ.get("FAKE_NF_SCIENCE_RC"):
+    task = Path(opt("-work-dir")) / "01/2345"
+    task.mkdir(parents=True)
+    (task / "error.txt").write_text("missing recording")
 sys.exit(int(os.environ.get("FAKE_NF_SCIENCE_RC", "0")))
 '''
 
@@ -123,6 +128,36 @@ class LaneTest(unittest.TestCase):
     def calls_made(self):
         return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
 
+    def test_old_scratch_is_never_reused_or_marked_for_cleanup(self):
+        out, script = self.job()
+        old = self.scratch / out.name
+        old.mkdir()
+        (old / "previous").write_text("keep")
+        r = self.run_job(script)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("MEA-BENCH node=", r.stdout)
+        self.assertEqual((old / "previous").read_text(), "keep")
+        self.assertEqual(self.calls_made(), [])
+
+    def test_check_export_before_skipping_a_well(self):
+        f = self.root / "x.exported"
+        (f / "data").mkdir(parents=True)
+        m = f / "bundle.json"
+        m.write_text("{")
+        self.assertFalse(nextflow_lane.complete_bundle(f, "x"))
+        manifest = {"stage": "exported", "unit_id": "x", "files": {"item": {"bytes": 4}}}
+        m.write_text(json.dumps(manifest))
+        self.assertFalse(nextflow_lane.complete_bundle(f, "x"))
+        file = f / "data/item"
+        file.write_text("abc")
+        self.assertFalse(nextflow_lane.complete_bundle(f, "x"))
+        file.write_text("abcd")
+        self.assertTrue(nextflow_lane.complete_bundle(f, "x"))
+        self.assertFalse(nextflow_lane.complete_bundle(f, "y"))
+        (f / "other").write_text("abcd")
+        m.write_text(json.dumps(dict(manifest, files={"../other": {"bytes": 4}})))
+        self.assertFalse(nextflow_lane.complete_bundle(f, "x"))
+
     def test_a_date_is_converted_analysed_and_its_bundles_come_back(self):
         out, script = self.job()
         r = self.run_job(script)
@@ -189,6 +224,8 @@ class LaneTest(unittest.TestCase):
         r = self.run_job(script, FAKE_NF_SCIENCE_RC="1")
         self.assertEqual((out / "exit_code").read_text().strip(), "1", r.stdout)
         self.assertIn("MEA-BENCH science exit=1", r.stdout)
+        errors = out / "results/P/260901/nextflow/P-260901-abc/stage-errors.log"
+        self.assertIn("missing recording", errors.read_text())
         self.assertTrue((out / "results" / "P" / "260901" / "nextflow" / "P-260901-abc" / "run-science.out").is_file())
 
     def test_a_failed_conversion_skips_the_stages(self):

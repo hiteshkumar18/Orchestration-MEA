@@ -4,7 +4,7 @@ Only for dates someone picks: the Master Sheet and watched projects use the
 Bench's own pipeline. Results go to <Nextflow results>/<project>/<date>/, next
 to the Bench's own results folder, never into it.
 
-A job runs on whichever cluster computer Slurm gives it, with that computer's
+A job runs on one of the two towers, with that computer's
 GPU booked:
 
   1. copy the selected recordings from the NAS to the computer's fast disk;
@@ -29,6 +29,28 @@ import re
 from pathlib import Path, PurePosixPath
 
 from slurm_backend import EXIT_COPY_INPUT, EXIT_COPY_RESULTS, EXIT_NO_NODE_SETTINGS, EXIT_SETUP, _q
+
+TOWERS = ("benshalom-labtower1", "benshalom-labtower2")
+
+
+def complete_bundle(folder: Path, unit: str) -> bool:
+    """A directory can exist halfway through a copy. Check the export's file list."""
+    try:
+        bundle = json.loads((folder / "bundle.json").read_text())
+        if not isinstance(bundle, dict) or bundle.get("unit_id") != unit or bundle.get("stage") != "exported":
+            return False
+        files = bundle.get("files")
+        if not isinstance(files, dict) or not files:
+            return False
+        root = (folder / "data").resolve()
+        for name, info in files.items():
+            path = (root / name).resolve()
+            if root not in path.parents or not path.is_file() or path.stat().st_size != info["bytes"]:
+                return False
+        return True
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        return False
+
 
 # The job's own steps, beside slurm_backend's.
 EXIT_NO_NEXTFLOW = 93
@@ -220,13 +242,19 @@ def job_script(*, token: str, project: str, date: str, nodes: list[dict], nas_re
     for p in (scratch_root, results_root, nextflow_root):
         if not p.startswith("/") or len(PurePosixPath(p).parts) < 3:
             raise ValueError(f"{p} is not a safe folder for cluster jobs")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", token):
+    if token in (".", "..") or not re.fullmatch(r"[A-Za-z0-9_.-]+", token):
         raise ValueError(f"bad job token {token!r}")
+    for part in (project, date):
+        if not part or part in (".", "..") or any(c in part for c in "/\n\r"):
+            raise ValueError("Invalid project or date name")
+    if any(PurePosixPath(r).is_absolute() or ".." in PurePosixPath(r).parts
+           for r in [nas_rel, *recordings]):
+        raise ValueError("Recordings must be inside the input folder")
     cases = "".join(
         f"  {_q(n['node'])}) PY={_q(n['python'])}; NAS={_q(n['nas'])} ;;\n" for n in nodes)
     recs = " ".join(_q(r) for r in recordings)
     return f"""#!/bin/bash
-# MEA Bench Nextflow job for {project} {date}. Written by MEA Bench; do not edit.
+# Nextflow job written by MEA Bench.
 set -u
 umask 002
 TOKEN={_q(token)}; P={_q(project)}; D={_q(date)}
@@ -235,18 +263,24 @@ case "$NODE" in
 {cases}  *) echo "MEA-BENCH: no settings for this computer ($NODE)"; exit {EXIT_NO_NODE_SETTINGS} ;;
 esac
 # The real path: the converter only takes files under the resolved folders it was given.
-mkdir -p {_q(scratch_root)}
-SCRATCH=$(readlink -f {_q(scratch_root)})
-[ -n "$SCRATCH" ] || {{ echo "MEA-BENCH: no scratch folder {scratch_root}"; exit {EXIT_SETUP}; }}
+safe_folder() {{
+  local p input
+  p=$(realpath -m -- "$1") && input=$(realpath -m -- "$NAS") || return 1
+  case "$p/" in /mnt/benshalom-nas/*|/mnt/ben-shalom_nas/*|"$input/"*|//) return 1 ;; esac
+}}
+safe_folder {_q(scratch_root)} && safe_folder {_q(results_root)}/"$TOKEN" || exit {EXIT_SETUP}
+mkdir -p {_q(scratch_root)} || exit {EXIT_SETUP}
+SCRATCH=$(readlink -f {_q(scratch_root)}) || exit {EXIT_SETUP}
 W="$SCRATCH/$TOKEN"
 OUT={_q(results_root)}/"$TOKEN"
 SRC="$NAS"/{_q(nas_rel)}
 export HDF5_PLUGIN_PATH={_q(hdf5_plugin_path)} AWS_EC2_METADATA_DISABLED=true
-echo "MEA-BENCH node=$NODE job=${{SLURM_JOB_ID:-?}} cpus=${{SLURM_CPUS_PER_TASK:-?}} gpu=${{CUDA_VISIBLE_DEVICES:-none}} lane=nextflow"
-KEEP=0; HB=""; NF=""
+KEEP=1; HB=""; NF=""
 finish() {{
   [ -n "$HB" ] && kill -- -"$HB" 2>/dev/null
-  if [ "$KEEP" != 1 ] && [ -d "$W" ]; then rm -rf -- "$W"; echo "MEA-BENCH scratch deleted"; fi
+  if [ "$KEEP" != 1 ] && [ -d "$W" ] && [ -O "$W" ] && [ ! -L "$W" ] && safe_folder "$W"; then
+    rm -rf -- "$W" && echo "MEA-BENCH scratch deleted"
+  fi
   printf '%s\\n' "$1" > "$OUT/exit_code.tmp" && mv -f "$OUT/exit_code.tmp" "$OUT/exit_code"
   echo "MEA-BENCH finished exit=$1"
   exit "$1"
@@ -255,7 +289,11 @@ case "$W" in "$SCRATCH"/?*) ;; *) echo "MEA-BENCH: refusing scratch folder $W"; 
 trap 'echo "MEA-BENCH: stop requested"; [ -n "$NF" ] && kill -TERM -- -"$NF" 2>/dev/null; finish 143' TERM INT
 source {_q(str(PurePosixPath(nextflow_root) / "mea_env.sh"))} || {{ echo "MEA-BENCH: no Nextflow setup"; finish {EXIT_NO_NEXTFLOW}; }}
 command -v nextflow >/dev/null || {{ echo "MEA-BENCH: nextflow not found"; finish {EXIT_NO_NEXTFLOW}; }}
-rm -rf -- "$W"
+# Never reuse or clear a directory belonging to an earlier run.
+mkdir -- "$W" || finish {EXIT_SETUP}
+# The recovery job only sweeps scratch after seeing this marker.
+KEEP=0
+echo "MEA-BENCH node=$NODE job=${{SLURM_JOB_ID:-?}} cpus=${{SLURM_CPUS_PER_TASK:-?}} gpu=${{CUDA_VISIBLE_DEVICES:-none}} lane=nextflow"
 mkdir -p "$W/data" "$W/conversion" "$W/results" || finish {EXIT_SETUP}
 cp -R -- "$OUT/.lane" "$W/.lane" && cp -- "$OUT/spec.json" "$W/spec.json" || finish {EXIT_SETUP}
 : > "$W/lane.log"
@@ -311,15 +349,28 @@ echo "------------------------------------------------------------------------"
 # Each well's final bundle and Nextflow's own reports, to the shared folder;
 # scratch goes only once the copy is checked.
 R="$OUT/results/$P/$D"
-mkdir -p "$R/nextflow/$TOKEN" || finish {EXIT_COPY_RESULTS}
+mkdir -p "$R/nextflow/$TOKEN" || {{ KEEP=1; finish {EXIT_COPY_RESULTS}; }}
 for f in trace.txt report.html timeline.html conversion/report.html conversion/timeline.html conversion/trace.txt \\
          run-conversion.out run-science.out conversion.nextflow.log science.nextflow.log lane.log; do
-  [ -f "$W/$f" ] && cp -- "$W/$f" "$R/nextflow/$TOKEN/$(echo "$f" | tr / -)"
+  [ -f "$W/$f" ] || continue
+  cp -- "$W/$f" "$R/nextflow/$TOKEN/$(echo "$f" | tr / -)" || {{ KEEP=1; finish {EXIT_COPY_RESULTS}; }}
 done
+# A preprocessing task can report success yet leave only an error.txt.
+# Preserve these diagnostics before the job clears its own temporary files.
+if [ "$rc" != 0 ] && [ -d "$W/work" ]; then
+  (
+    cd "$W/work" || exit 1
+    find . -type f \\( -name error.txt -o -name .command.err \\) -size +0c -print0 |
+      while IFS= read -r -d '' f; do
+        printf '\\n--- %s ---\\n' "$f"
+        tail -c 65536 -- "$f" || exit 1
+      done
+  ) > "$R/nextflow/$TOKEN/stage-errors.log" || {{ KEEP=1; finish {EXIT_COPY_RESULTS}; }}
+fi
 listing() {{ (cd "$1" && find . -type f -printf '%P %s\\n' | LC_ALL=C sort); }}
 if [ -d "$W/results/export/bundles" ]; then
-  mkdir -p "$R/bundles" && rsync -a "$W/results/export/bundles/" "$R/bundles/"
-  if [ "$(listing "$W/results/export/bundles")" != "$(listing "$R/bundles")" ]; then
+  if ! mkdir -p "$R/bundles" || ! rsync -a "$W/results/export/bundles/" "$R/bundles/" ||
+     [ "$(listing "$W/results/export/bundles")" != "$(listing "$R/bundles")" ]; then
     echo "MEA-BENCH: the results copy did not match; scratch kept at $NODE:$W"
     KEEP=1
     finish {EXIT_COPY_RESULTS}

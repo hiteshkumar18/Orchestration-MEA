@@ -72,9 +72,9 @@ setTimeout(() => {
   console.log('rendered characters:', text.length);
   console.log('first 140:', JSON.stringify(text.slice(0, 140)));
   if (errors.length) { console.log('\nERRORS:'); errors.slice(0, 3).forEach(e => console.log('  ' + e)); }
-  // The AI report panel only shows once config has loaded; its absence means
+  // The Reports panel only shows once config has loaded; its absence means
   // the main view never got past loading.
-  if (!RUNNING && !text.includes('AI report')) errors.push('AI report panel missing');
+  if (!RUNNING && !text.includes('Reports')) errors.push('Reports panel missing');
   const ok = text.length > 50 && errors.length === 0;
   console.log(ok ? '\nPASS: UI renders' : '\nFAIL: UI did not render');
   process.exit(ok ? 0 : 1);

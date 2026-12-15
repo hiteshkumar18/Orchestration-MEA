@@ -471,7 +471,15 @@ class PreemptTest(Bench):
         u = self.project("U", ["261201"])
         self.row("A", a)
         self.row("B", b)
-        w = self.make(seconds={("240101", JOB_NETWORK): 30, "261201": 1})
+        w = self.make(seconds={("240101", JOB_NETWORK): 30})
+        # Keep the person's job in its slot until we have checked the queue.
+        release = self.root / "release"
+        command = w.build_command
+        wait = ("import sys, time, pathlib\n"
+                "end = time.monotonic() + 60\n"
+                "while not pathlib.Path(sys.argv[1]).exists() and time.monotonic() < end: time.sleep(.1)")
+        w.build_command = lambda d, job: ([sys.executable, "-c", wait, str(release)]
+                                          if d.name == "261201" else command(d, job))
         self.read()
         da, db_, du = a / "A" / "240101", b / "B" / "240202", u / "U" / "261201"
         self.feeder.tick()
@@ -482,11 +490,11 @@ class PreemptTest(Bench):
         self.feeder.tick()
         self.assertTrue(self.wait_for(lambda: self.state(da).get("status") == "preempted"))
         self.assertIn("paused to make room", self.state(da)["detail"])
-        self.assertTrue(self.wait_for(lambda: self.state(du).get("status") in ("running", "done")))
+        self.assertTrue(self.wait_for(lambda: self.state(du).get("status") == "running"))
         self.feeder.tick()
         self.assertEqual(self.db_state(da), "paused")
         self.assertEqual(self.db_state(db_), "waiting", "nothing new starts while the person runs")
-
+        release.touch()
         self.assertTrue(self.wait_for(lambda: self.state(du).get("status") == "done"))
         self.seconds[("240101", JOB_NETWORK)] = 0.3
         self.feeder.tick()
@@ -602,10 +610,10 @@ class PreemptTest(Bench):
         w._slots[JOB_NETWORK] = threading.Semaphore(3)
         w._slots[JOB_NETWORK].size = 3
         self.read()
-        for _ in range(4):
-            self.feeder.tick()
-            time.sleep(0.3)
         ds = [p / n / d for p, n, d in zip(dates, "ABC", ("240101", "240202", "240303"))]
+        for date in ds:
+            self.feeder.tick()
+            self.assertTrue(self.wait_for(lambda: self.state(date).get("status") == "running"))
         self.assertTrue(self.wait_for(lambda: all(self.state(d).get("status") == "running" for d in ds)),
                         [self.state(d).get("status") for d in ds])
 

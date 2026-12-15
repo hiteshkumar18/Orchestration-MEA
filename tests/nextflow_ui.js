@@ -25,16 +25,16 @@ const RUNS=[
    detail:'queued — waiting for a free network slot',started_by:'Ana',priority:true},
 ];
 
-function page(hash,cfg){
-  const idle=true;
-  const dom=new JSDOM('<!DOCTYPE html><div id="root"></div>',{runScripts:'dangerously',pretendToBeVisual:true,url:'http://localhost:8000/#'+hash});
+function page(hash,cfg,runs=[]){
+  const idle=!runs.length;
+  const dom=new JSDOM('<!DOCTYPE html><div id="root"></div>',{runScripts:'dangerously',pretendToBeVisual:true,url:'http://localhost:8766/#'+hash});
   const w=dom.window;
   global.window=w; global.document=w.document; global.navigator=w.navigator;
   global.HTMLElement=w.HTMLElement; global.Element=w.Element;
   global.requestAnimationFrame=w.requestAnimationFrame; global.cancelAnimationFrame=w.cancelAnimationFrame;
   const posts=[];
   const data={
-   '/api/status':{running:true,runs:idle?[]:RUNS,counts:{},events:[],candidates:[],scanning:false,resumable:0,projects:PROJECTS,
+   '/api/status':{running:true,runs,counts:{},events:[],candidates:[],scanning:false,resumable:0,projects:PROJECTS,
      output_dir:'/out',enabled_jobs:['network'],limits:{network:1},active_jobs:idle?{}:{network:1}},
    '/api/config':{env:{},watch_dirs:PROJECTS.map(({path,added_by,added_by_email,added_at,paused})=>({path,added_by,added_by_email,added_at,paused})),
      driver_options:{output_dir:'/out',skip_spikesorting:true},run_network:true,run_activity:false,max_concurrent_network:1,
@@ -51,6 +51,10 @@ function page(hash,cfg){
   };
   w.fetch=(u,opt)=>{const p=String(u).split('?')[0];
     if(opt&&opt.method==='POST') posts.push({p,body:JSON.parse(opt.body||'{}')});
+    if(p==='/api/queue'&&opt?.method==='POST'){
+      const {lane}=JSON.parse(opt.body);
+      data[p].queued=(lane==='both'?['network','nextflow']:[lane==='nextflow'?'nextflow':'network']).map(job=>({path:B6J+'/260929',job}));
+    }
     const body=(opt&&opt.method==='POST'&&!data[p])?{ok:true}:(data[p]??{});
     return Promise.resolve({ok:true,status:200,json:()=>Promise.resolve(body),text:()=>Promise.resolve(JSON.stringify(body))});};
   w.React=require('react'); w.ReactDOM=require('react-dom/client');
@@ -78,12 +82,14 @@ const ON={executor:'slurm',nextflow_enabled:true,nextflow_output_dir:'/out-nf',n
   a.click(a.btn(/Analyse 1 date/)); await wait(500);
   check(a.posts.find(x=>x.p==='/api/queue')?.body.lane==='standard', 'off: added for the Bench');
 
-  // On: MEA Bench by default; Nextflow when chosen.
+  // On: MEA Orchestration by default; Nextflow when chosen.
   const b=page('add',ON); await wait(1500);
-  b.click(b.w.document.querySelector('.tile input[type=checkbox]')); await wait(200);
   const sel=b.w.document.querySelector('select[aria-label=Pipeline]');
-  check(sel&&sel.value==='standard', 'on: a Pipeline choice, MEA Bench by default');
+  check(sel&&sel.value==='standard', 'on: a Pipeline choice, MEA Orchestration by default');
   sel.value='nextflow'; sel.dispatchEvent(new b.w.Event('change',{bubbles:true})); await wait(100);
+  check(b.posts.filter(x=>x.p==='/api/queue/inspect').at(-1)?.body.lane==='nextflow'&&
+        b.posts.filter(x=>x.p==='/api/browse').length===1,'switching pipelines checks the selected pipeline without browsing again');
+  b.click(b.w.document.querySelector('.tile input[type=checkbox]')); await wait(200);
   b.click(b.btn(/Analyse 1 date/)); await wait(500);
   check(b.posts.find(x=>x.p==='/api/queue')?.body.lane==='nextflow', 'on: added for Nextflow when chosen');
   check(b.w.document.body.textContent.includes('for Nextflow'), 'and says so');
@@ -92,20 +98,43 @@ const ON={executor:'slurm',nextflow_enabled:true,nextflow_output_dir:'/out-nf',n
   const c=page('add',{...ON,nextflow_problems:['No Nextflow setup at /x (mea_env.sh).']}); await wait(1500);
   c.click(c.w.document.querySelector('.tile input[type=checkbox]')); await wait(200);
   const opts=[...(c.w.document.querySelector('select[aria-label=Pipeline]')?.options||[])];
-  check(opts.length===3&&opts.filter(o=>o.disabled).map(o=>o.value).join()==='nextflow,both', 'not ready: only MEA Bench can be chosen');
+  check(opts.length===3&&opts.filter(o=>o.disabled).map(o=>o.value).join()==='nextflow,both', 'not ready: only MEA Orchestration can be chosen');
   check((c.w.document.querySelector('select[aria-label=Pipeline]')?.closest('label')?.title||'').includes('mea_env.sh'), 'and the reason is shown');
 
   // Settings: the switch is there with the cluster, and its folder is saved.
   const s=page('settings',ON); await wait(1500);
-  check(s.txt().includes('Offer Varda’s Nextflow pipeline'), 'settings: the Nextflow switch, with the cluster');
+  check(s.txt().includes('Offer Nextflow'), 'settings: the Nextflow switch, with the cluster');
   check(s.w.document.getElementById('cl-nfout')?.value==='/out-nf', 'settings: its results folder');
   s.click(s.btn(/Save settings/)); await wait(500);
   const saved=s.posts.find(x=>x.p==='/api/config')?.body;
   check(saved&&saved.nextflow_enabled===true&&saved.nextflow_output_dir==='/out-nf'&&saved.nextflow_max_jobs===1, 'settings: saved with the rest');
   const l=page('settings',{executor:'local',nextflow_enabled:false}); await wait(1500);
-  check(!l.txt().includes('Offer Varda’s Nextflow pipeline'), 'settings: not shown without the cluster');
+  check(!l.txt().includes('Offer Nextflow'), 'settings: not shown without the cluster');
 
-  check(![a,b,c,s,l].some(x=>x.errors.length), 'no page errors');
+  const home=page('dashboard',ON), bad=page('dashboard',{...ON,nextflow_problems:['Cannot start']});
+  const nf={...RUNS[0],path:B6J+'/260929::nextflow',job:'nextflow',status:'held',run_id:7,log:'nf.log'};
+  const progress=page('progress',ON,[RUNS[0],nf]);
+  await wait(1200);
+  check(home.txt().includes('MEA Orchestration')&&home.txt().includes('Varda’s pipeline')&&
+        home.w.document.querySelector('option[value=nextflow]')?.textContent==='Nextflow','home and history name both pipelines');
+  check(bad.w.document.querySelector('.pipe.nf')?.disabled&&bad.txt().includes('Cannot start')&&!bad.btn(/Use both/),
+        'unavailable pipeline cannot be selected from home');
+  home.click(home.btn(/Use both pipelines/)); await wait(300);
+  check(home.w.document.querySelector('[aria-label=Pipeline]')?.value==='both','home carries both pipelines to the date picker');
+  home.click(home.w.document.querySelector('.tile input[type=checkbox]')); await wait(150);
+  home.click(home.btn(/Analyse 1 date/)); await wait(400);
+  check(home.posts.find(x=>x.p==='/api/queue')?.body.lane==='both','both pipelines submitted together');
+  const rows=[...progress.w.document.querySelectorAll('.line')];
+  const row=rows.find(el=>el.textContent.includes('Nextflow'));
+  check(rows.length===2&&row&&!row.textContent.includes('Wells')&&!row.textContent.includes('Report')&&
+        row.textContent.includes('Log')&&row.textContent.includes('Details'),'same date gets separate controls and results');
+  progress.click(progress.btn(/Resume/)); await wait(300);
+  check(progress.posts.find(x=>x.p==='/api/queue')?.body.lane==='nextflow','resume sends only Nextflow');
+  progress.click(row.querySelector('[aria-label="Analyse again"]')); await wait(200);
+  progress.click(progress.btn(/Finish the rest/)); await wait(400);
+  const retry=progress.posts.filter(x=>x.p==='/api/queue').at(-1)?.body;
+  check(retry?.lane==='nextflow'&&retry.rerun,'retry only checks for unfinished Nextflow wells');
+  check(![a,b,c,s,l,home,bad,progress].some(x=>x.errors.length), 'no page errors');
   console.error=orig;
   console.log(fails.length?`\n${fails.length} FAILED`:'\nall passed');
   process.exit(fails.length?1:0);
