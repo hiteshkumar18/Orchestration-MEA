@@ -278,7 +278,7 @@ compression so DANDI and any NWB reader can open them. One-time setup:
 ### Dashboard and run history
 
 Start at **Dashboard** and choose **MEA Orchestration** (the default) or
-**Nextflow** (Varda’s pipeline, when enabled). **Use both pipelines** runs
+**Nextflow** (with KiloSort, when enabled). **Use both pipelines** runs
 both on eligible dates. Only dates added by hand can use Nextflow. Watched
 projects and the Master Sheet use MEA Orchestration. The **Progress** tab
 keeps each pipeline’s controls and output folders separate. See

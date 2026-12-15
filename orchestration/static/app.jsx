@@ -662,7 +662,7 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane}){
           <option value="both" disabled={!!nfBad}>Both pipelines</option>
         </select></label>:<b>MEA Orchestration</b>}
       <span className="hint">{lane==="standard"?"Network analysis and activity scans follow the lab settings.":
-        lane==="nextflow"?"Varda’s pipeline sorts spikes in Network recordings. Allow several hours per well.":
+        lane==="nextflow"?"Sort spikes in Network recordings with KiloSort. Allow several hours per well.":
         "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."}</span>
       {nfOn&&nfBad&&<span role="status">Nextflow is unavailable. {nfBad}</span>}
     </div>
@@ -1076,7 +1076,7 @@ function ClusterSettings({cfg,setT,shared,toast,sorting}){
           <div style={{marginTop:22}}>
             <Switch id="nf" checked={!!cfg.nextflow_enabled} onChange={v=>setT("nextflow_enabled",v)}
                     label="Offer Nextflow for dates added by hand"
-                    hint="Varda’s pipeline sorts spikes in Network recordings on labtower1 and labtower2. Watched projects and the Master Sheet always use MEA Orchestration."/>
+                    hint="Nextflow uses KiloSort on labtower1 and labtower2 for Network recordings. Watched projects and the Master Sheet always use MEA Orchestration."/>
             {cfg.nextflow_enabled&&<div className="row2" style={{marginTop:10}}>
               <div className="f"><label className="f-l" htmlFor="cl-nfout">Nextflow results folder</label>
                 <input id="cl-nfout" className="inp mono" value={cfg.nextflow_output_dir||""} onChange={e=>setT("nextflow_output_dir",e.target.value)}/>
@@ -1709,8 +1709,8 @@ function PipelineStart({cfg,choose,goReports}){
         <span className="choose">Choose dates <Chev/></span>
       </button>
       {on&&<button className="pipe nf" disabled={!!problem} onClick={()=>choose("nextflow")}>
-        <SignalArt sorted/><span className="pipe-tag">Varda’s pipeline</span>
-        <strong>Nextflow</strong><span>Spike sorting for Network recordings. Allow several hours per well.</span>
+        <SignalArt sorted/><span className="pipe-tag">KiloSort</span>
+        <strong>Nextflow</strong><span>Sort spikes in Network recordings with KiloSort. Allow several hours per well.</span>
         <span className="choose">{problem?"Unavailable":<>Choose dates <Chev/></>}</span>
       </button>}
     </div>
@@ -1920,8 +1920,8 @@ function RunDetail({id,onLog,onBack}){
     <div className="sec">
       <div className="sec-h"><div className="sec-t">Settings it ran with</div></div>
       <div className="card"><div className="card-b">
-        {d.job==="nextflow"?<dl className="kv"><dt>Pipeline</dt><dd>Nextflow · Varda’s pipeline</dd>
-          <dt>Spike sorting</dt><dd>Kilosort4{st.nextflow_ks4_batch_size?" · batch size "+st.nextflow_ks4_batch_size:""}</dd>
+        {d.job==="nextflow"?<dl className="kv"><dt>Pipeline</dt><dd>Nextflow</dd>
+          <dt>Spike sorting</dt><dd>KiloSort 4{st.nextflow_ks4_batch_size?" · batch size "+st.nextflow_ks4_batch_size:""}</dd>
           <dt>Results</dt><dd className="mono">{d.output_dir||"See the log"}</dd></dl>
           :Object.keys(st).length===0?<div className="hint">Not recorded for this run (it happened before history was kept).</div>:
         <dl className="kv">

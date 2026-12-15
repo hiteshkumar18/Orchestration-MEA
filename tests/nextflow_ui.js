@@ -1,4 +1,4 @@
-// Varda's Nextflow pipeline as a second lane: the Pipeline choice when dates
+// Nextflow with KiloSort as a second lane: the Pipeline choice when dates
 // are added by hand, and its switch under Where analyses run.
 //
 //   node nextflow_ui.js
@@ -66,6 +66,7 @@ function page(hash,cfg,runs=[]){
   const click=el=>el.dispatchEvent(new w.MouseEvent('click',{bubbles:true}));
   return {w,posts,errors,txt,btn,click};
 }
+const safelyNamed=page=>!/varda/i.test(page.txt());
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const fails=[];
 const check=(ok,what)=>{console.log((ok?'  ok   ':'  FAIL ')+what); if(!ok) fails.push(what);};
@@ -87,6 +88,7 @@ const ON={executor:'slurm',nextflow_enabled:true,nextflow_output_dir:'/out-nf',n
   const sel=b.w.document.querySelector('select[aria-label=Pipeline]');
   check(sel&&sel.value==='standard', 'on: a Pipeline choice, MEA Orchestration by default');
   sel.value='nextflow'; sel.dispatchEvent(new b.w.Event('change',{bubbles:true})); await wait(100);
+  check(b.txt().includes('with KiloSort')&&safelyNamed(b),'Nextflow names KiloSort in the date picker');
   check(b.posts.filter(x=>x.p==='/api/queue/inspect').at(-1)?.body.lane==='nextflow'&&
         b.posts.filter(x=>x.p==='/api/browse').length===1,'switching pipelines checks the selected pipeline without browsing again');
   b.click(b.w.document.querySelector('.tile input[type=checkbox]')); await wait(200);
@@ -103,6 +105,7 @@ const ON={executor:'slurm',nextflow_enabled:true,nextflow_output_dir:'/out-nf',n
 
   // Settings: the switch is there with the cluster, and its folder is saved.
   const s=page('settings',ON); await wait(1500);
+  check(s.txt().includes('Nextflow uses KiloSort')&&safelyNamed(s),'Nextflow names KiloSort in Settings');
   check(s.txt().includes('Offer Nextflow'), 'settings: the Nextflow switch, with the cluster');
   check(s.w.document.getElementById('cl-nfout')?.value==='/out-nf', 'settings: its results folder');
   s.click(s.btn(/Save settings/)); await wait(500);
@@ -115,7 +118,8 @@ const ON={executor:'slurm',nextflow_enabled:true,nextflow_output_dir:'/out-nf',n
   const nf={...RUNS[0],path:B6J+'/260929::nextflow',job:'nextflow',status:'held',run_id:7,log:'nf.log'};
   const progress=page('progress',ON,[RUNS[0],nf]);
   await wait(1200);
-  check(home.txt().includes('MEA Orchestration')&&home.txt().includes('Varda’s pipeline')&&
+  check(safelyNamed(home)&&!/varda/i.test(code),'no personal name in pipeline labels or details');
+  check(home.txt().includes('MEA Orchestration')&&home.w.document.querySelector('.pipe.nf .pipe-tag')?.textContent==='KiloSort'&&
         home.w.document.querySelector('option[value=nextflow]')?.textContent==='Nextflow','home and history name both pipelines');
   check(bad.w.document.querySelector('.pipe.nf')?.disabled&&bad.txt().includes('Cannot start')&&!bad.btn(/Use both/),
         'unavailable pipeline cannot be selected from home');

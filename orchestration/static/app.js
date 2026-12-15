@@ -1540,7 +1540,7 @@ function AddRecordings({
     disabled: !!nfBad
   }, "Both pipelines"))) : React.createElement("b", null, "MEA Orchestration"), React.createElement("span", {
     className: "hint"
-  }, lane === "standard" ? "Network analysis and activity scans follow the lab settings." : lane === "nextflow" ? "Varda’s pipeline sorts spikes in Network recordings. Allow several hours per well." : "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."), nfOn && nfBad && React.createElement("span", {
+  }, lane === "standard" ? "Network analysis and activity scans follow the lab settings." : lane === "nextflow" ? "Sort spikes in Network recordings with KiloSort. Allow several hours per well." : "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."), nfOn && nfBad && React.createElement("span", {
     role: "status"
   }, "Nextflow is unavailable. ", nfBad)), React.createElement("div", {
     className: "card",
@@ -2677,7 +2677,7 @@ function ClusterSettings({
     checked: !!cfg.nextflow_enabled,
     onChange: v => setT("nextflow_enabled", v),
     label: "Offer Nextflow for dates added by hand",
-    hint: "Varda\u2019s pipeline sorts spikes in Network recordings on labtower1 and labtower2. Watched projects and the Master Sheet always use MEA Orchestration."
+    hint: "Nextflow uses KiloSort on labtower1 and labtower2 for Network recordings. Watched projects and the Master Sheet always use MEA Orchestration."
   }), cfg.nextflow_enabled && React.createElement("div", {
     className: "row2",
     style: {
@@ -4398,7 +4398,7 @@ function PipelineStart({
     sorted: true
   }), React.createElement("span", {
     className: "pipe-tag"
-  }, "Varda\u2019s pipeline"), React.createElement("strong", null, "Nextflow"), React.createElement("span", null, "Spike sorting for Network recordings. Allow several hours per well."), React.createElement("span", {
+  }, "KiloSort"), React.createElement("strong", null, "Nextflow"), React.createElement("span", null, "Sort spikes in Network recordings with KiloSort. Allow several hours per well."), React.createElement("span", {
     className: "choose"
   }, problem ? "Unavailable" : React.createElement(React.Fragment, null, "Choose dates ", React.createElement(Chev, null))))), on && (problem ? React.createElement("p", {
     role: "status"
@@ -4991,7 +4991,7 @@ function RunDetail({
     className: "card-b"
   }, d.job === "nextflow" ? React.createElement("dl", {
     className: "kv"
-  }, React.createElement("dt", null, "Pipeline"), React.createElement("dd", null, "Nextflow \xB7 Varda\u2019s pipeline"), React.createElement("dt", null, "Spike sorting"), React.createElement("dd", null, "Kilosort4", st.nextflow_ks4_batch_size ? " · batch size " + st.nextflow_ks4_batch_size : ""), React.createElement("dt", null, "Results"), React.createElement("dd", {
+  }, React.createElement("dt", null, "Pipeline"), React.createElement("dd", null, "Nextflow"), React.createElement("dt", null, "Spike sorting"), React.createElement("dd", null, "KiloSort 4", st.nextflow_ks4_batch_size ? " · batch size " + st.nextflow_ks4_batch_size : ""), React.createElement("dt", null, "Results"), React.createElement("dd", {
     className: "mono"
   }, d.output_dir || "See the log")) : Object.keys(st).length === 0 ? React.createElement("div", {
     className: "hint"

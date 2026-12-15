@@ -292,7 +292,7 @@ Start on the **Dashboard** and choose a pipeline.
 - **MEA Orchestration** is the default. It runs the lab’s Network analysis
   and Activity scans according to Settings. New recordings in watched
   projects and the Master Sheet always use this pipeline.
-- **Nextflow** is Varda’s pipeline. It sorts spikes in Network recordings
+- **Nextflow** sorts spikes in Network recordings with KiloSort
   and can take several hours per well. You’ll see this choice when the
   Pipeline Maintaining Person has enabled it.
 - **Use both pipelines** saves two sets of results. A recording with only
