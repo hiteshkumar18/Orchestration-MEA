@@ -46,8 +46,9 @@ class ShutdownCut(Exception):
 
 def begin_shutdown(why: str) -> None:
     if not SHUTDOWN.is_set():
-        LOG.warning("Shutting down (%s): ending running work so the next start carries it on", why)
+        # A second SIGTERM may arrive while the first handler logs the stop.
         SHUTDOWN.set()
+        LOG.warning("Shutting down (%s): ending running work so the next start carries it on", why)
 
 
 def ended_by_shutdown(returncode: Optional[int]) -> bool:

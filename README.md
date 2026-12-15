@@ -277,7 +277,14 @@ compression so DANDI and any NWB reader can open them. One-time setup:
 
 ### Dashboard and run history
 
-The **Dashboard** tab (the default) is a monitoring view: what is running with
+Start at **Dashboard** and choose **MEA Orchestration** (the default) or
+**Nextflow** (with KiloSort, when enabled). **Use both pipelines** runs
+both on eligible dates. Only dates added by hand can use Nextflow. Watched
+projects and the Master Sheet use MEA Orchestration. The **Progress** tab
+keeps each pipeline’s controls and output folders separate. See
+[Nextflow setup and checks](docs/NEXTFLOW.md) for the two supported towers.
+
+The dashboard also shows what is running with
 progress and a time-left estimate, what needs attention (failed runs, runs that
 have gone quiet, machine problems), machine health (CPU, memory, GPU, disks,
 analysis processes from `/proc`), and the full run history.

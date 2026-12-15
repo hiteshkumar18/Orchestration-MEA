@@ -273,7 +273,10 @@ def parse_log_file(path: Optional[str], job: str, finished: bool) -> Optional[di
     if hit and hit[0] == sig:
         return hit[1]
     text = Path(path).read_text(errors="ignore")
-    res = parse_job_log(text, finished) if job == "network" else parse_activity_log(text)
+    if job == "nextflow":
+        res = {}
+    else:
+        res = parse_job_log(text, finished) if job == "network" else parse_activity_log(text)
     res["log_mtime"] = st.st_mtime
     if len(_parsed) > 500:
         _parsed.clear()
@@ -334,7 +337,13 @@ def outputs(output_dir: Optional[str], folder: str, job: str, log: Optional[str]
     project, date = Path(folder).parent.name, Path(folder).name
     root = Path(output_dir) / project
     items = []
-    if job == "network":
+    if job == "nextflow":
+        # History records the exact date folder, including the project.
+        for sub, label in (("bundles", "Nextflow results"), ("nextflow", "Nextflow reports")):
+            items.append({"label": label, "path": str(Path(output_dir) / sub), "bytes": None,
+                          "count": 1, "unit": "folder"})
+        reports = []
+    elif job == "network":
         n, b = _tree(root / date, "network_results.json")
         items.append({"label": "Network results", "path": str(root / date), "count": n,
                       "unit": "wells", "bytes": b})

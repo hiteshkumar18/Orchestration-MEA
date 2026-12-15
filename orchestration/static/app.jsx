@@ -111,6 +111,7 @@ function plainNote(job){
   if(job.status==="preempted")return{t:"A Master Sheet date, paused to make room for someone's date. It carries on by itself, keeping the wells it finished.",k:""};
   if(job.status==="failed"){
     if(/cancelled/i.test(e))return{t:"Stopped by hand — press “Analyse again” to redo it.",k:"bad"};
+    if(/graphics card .*ran out of memory/i.test(e))return{t:"The graphics card ran out of memory. Open Details before retrying.",k:"bad"};
     if(/GPU is not usable/i.test(e))return{t:"The graphics card was not available.",k:"bad"};
     if(/could not be copied from local scratch/i.test(e))return{t:"Results could not be copied back from the fast disk.",k:"bad"};
     return {t:(e.split("\n")[0]||"Something went wrong — open the log.").slice(0,160),k:"bad"};
@@ -381,11 +382,12 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
   const st=folderState(f.jobs), ji=jobInfo(st);
   const dt=prettyDate(f.date);
   const net=f.jobs.find(j=>j.job==="network"), scan=f.jobs.find(j=>j.job==="activity");
-  const note=net?plainNote(net):null;
+  const nf=f.jobs.find(j=>j.job==="nextflow");
+  const note=nf?plainNote(nf):net?plainNote(net):null;
   const busy=st==="running";
   const waiting=f.jobs.filter(j=>j.line_position);
   const prio=f.jobs.some(j=>j.priority&&["dispatched","queued","running"].includes(j.status));
-  const sum=wells?.summary;
+  const sum=net&&wells?.summary;
   const netDone=net&&(net.status==="done"||net.status==="failed");
   const wc=netDone&&wells?.wells&&wells.notes?wellCounts(wells,true):null;
   const refined=wc&&{t:[`${wc.complete} wells finished`,wc.silent&&`${wc.silent} with no activity`,
@@ -407,10 +409,11 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
           {busy&&sum?.wells>0&&<span className="note-l">{sum.complete} wells finished so far</span>}
           {(refined||note)&&<span className={"note-l "+(refined||note).k}>{(refined||note).t}</span>}
         </div>
-        {startedBy(net||scan)&&<div className="hint-s who">{startedBy(net||scan)}
+        {startedBy(net||scan||nf)&&<div className="hint-s who">{startedBy(net||scan||nf)}
           {net&&scan&&scan.started_by&&scan.started_by!==net.started_by?` · activity scan ${startedBy(scan)}`:""}</div>}
         <div className="lanes">
-          {[["Network",net],["Activity scan",scan]].filter(x=>x[1]).map(([n,j])=>{
+          {!nf&&<strong>MEA Orchestration</strong>}
+          {[["Network",net],["Activity scan",scan],["Nextflow",nf]].filter(x=>x[1]).map(([n,j])=>{
             const x=jobInfo(j.status);
             return <span className="lane" key={n}><i className={"dot "+(x.k==="ok"?"ok":x.k==="bad"?"bad":x.k==="run"?"run":x.k==="queue"?"queue":"wait")}/>
               {n} <span className="lk">{x.say.toLowerCase()}{j.status==="done"&&j.duration_s?` · took ${dur(j.duration_s)}`:""}</span></span>;})}
@@ -418,13 +421,13 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
         {busy&&<div className="flow"><i/></div>}
       </div>
       <div className="acts">
-        {report&&<a className="btn ink sm" href={`/api/reports/view?path=${encodeURIComponent(report.path)}`}
+        {report&&!nf&&<a className="btn ink sm" href={`/api/reports/view?path=${encodeURIComponent(report.path)}`}
                     target="_blank" rel="noopener"><Doc s={14}/> Report</a>}
-        {report&&<FirstLookLink project={f.project}/>}
+        {report&&!nf&&<FirstLookLink project={f.project}/>}
         {net&&<button className="btn sm" aria-expanded={open} onClick={()=>onWells(f)}><Grid s={14}/> Wells</button>}
-        {(net?.log||scan?.log)&&<button className="btn sm" onClick={()=>onLog(f)}><Lines s={14}/> Log</button>}
-        {(net?.run_id||scan?.run_id)&&<button className="btn sm" title="Steps, wells, outputs and settings of this run"
-          onClick={()=>goRun(net?.run_id||scan?.run_id)}><Chev s={14}/> Details</button>}
+        {(net?.log||scan?.log||nf?.log)&&<button className="btn sm" onClick={()=>onLog(f)}><Lines s={14}/> Log</button>}
+        {(net?.run_id||scan?.run_id||nf?.run_id)&&<button className="btn sm" title="Steps, wells, outputs and settings of this run"
+          onClick={()=>goRun(net?.run_id||scan?.run_id||nf?.run_id)}><Chev s={14}/> Details</button>}
         {f.jobs.some(j=>HOLDABLE.includes(j.status))&&<button className="btn sm"
           title={busy?"Stop this date and keep it for later":"Take this date off the queue and keep it for later"}
           onClick={()=>onHold(f)}><Pause s={14}/> Hold</button>}
@@ -433,7 +436,7 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
           onClick={()=>onPriority(f,!prio)}>{prio?"Make regular":"Make priority"}</button>}
         {f.jobs.some(j=>j.status==="held")&&<button className="btn sm" title="Put this date back in the queue"
           onClick={()=>onResume(f)}><Play s={11}/> Resume</button>}
-        <button className="btn ghost sm" title="Analyse this date again" aria-label="Analyse again" onClick={()=>onAgain(f)}><Again s={14}/></button>
+        <button className="btn ghost sm" disabled={busy||st==="dispatched"} title={"Analyse again with "+pipelineName(laneOf(f))} aria-label="Analyse again" onClick={()=>onAgain(f)}><Again s={14}/></button>
       </div>
     </div>
     {open&&<div className="plate-wrap"><Plates data={wells} finished={!!netDone}/></div>}
@@ -453,6 +456,11 @@ function Computers({folders,cfg,host,limits,wells,waiting,onLog}){
   const slurm=cfg.executor==="slurm";
   const running=folders.flatMap(f=>f.jobs.filter(j=>j.status==="running").map(j=>({f,j})));
   const net=running.filter(x=>x.j.job==="network"), scans=running.filter(x=>x.j.job==="activity");
+  running.filter(x=>x.j.job==="nextflow").forEach(({f,j})=>{
+    Object.entries(j.nf_units||{}).forEach(([unit,u])=>{
+      if(u.status==="running")net.push({f,j:{...j,path:unit,worker:u.node||u.sent_to,started_at:u.started_at}});
+    });
+  });
   let cards;
   if(slurm){
     const names=(cfg.slurm_nodes||[]).map(n=>n.node).filter(Boolean);
@@ -475,9 +483,10 @@ function Computers({folders,cfg,host,limits,wells,waiting,onLog}){
           <div className="mach-h"><span className={"dot "+(c.net.length||!c.slots?"run":"wait")}/>
             <span className="mach-n">{c.name}</span>
             {c.here&&<span className="hint-s">this computer</span>}{c.note&&<span className="hint-s">{c.note}</span>}</div>
-          {c.net.map(({f,j})=>{const s=wells[f.folder]?.summary;return(
+          {c.net.map(({f,j})=>{const s=j.job==="network"&&wells[f.folder]?.summary;return(
             <div className="mach-j" key={j.path}>
               <div className="mach-d">{label(f)}</div>
+              <div className="hint-s">{pipelineName(laneOf(f))}</div>
               <div className="mach-p">{prettyProject(f.project)}</div>
               <div className="hint-s">{j.backfill?"Master Sheet":j.started_by?`started by ${j.started_by}`:""}
                 {j.started_at?` · running ${dur((Date.now()-Date.parse(j.started_at))/1e3)}`:""}</div>
@@ -496,6 +505,10 @@ function Computers({folders,cfg,host,limits,wells,waiting,onLog}){
 function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onResume,onPriority,feed,goAdd,cfg,host,limits}){
   // What runs now and what is next are shown on top, so no one has to look
   // for them; a date goes back to its project's place once it has finished.
+  // Keep the tally by date, with separate controls for each pipeline.
+  folders=folders.flatMap(f=>[false,true].map(nf=>({...f,jobs:f.jobs.filter(j=>(j.job==="nextflow")===nf)}))
+    .filter(row=>row.jobs.length));
+  const dateCount=rows=>new Set(rows.map(f=>f.folder)).size;
   const now=folders.filter(f=>folderState(f.jobs)==="running");
   const next=folders.filter(f=>folderState(f.jobs)==="dispatched").sort((a,b)=>placeInLine(a)-placeInLine(b));
   const byProj={};
@@ -504,12 +517,12 @@ function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onRe
   if(!folders.length) return (
     <div className="ledger rise"><div className="empty">
       <div className="empty-t">Nothing in the notebook yet</div>
-      <div className="empty-d">Choose recording dates to analyse and they will appear here, one line per date.</div>
+      <div className="empty-d">Choose recording dates to analyse and they will appear here, one line per pipeline for each date.</div>
       <div style={{marginTop:18}}><button className="btn ink" onClick={goAdd}><Play s={12}/> Add recordings</button></div>
     </div></div>);
   let i=0;
-  const row=f=><Line key={f.folder} f={f} i={i++} report={reports[`${f.project}/${f.date}`]}
-                     wells={wells[f.folder]} open={!!openW[f.folder]} showProject
+  const row=f=><Line key={f.folder+laneOf(f)} f={f} i={i++} report={reports[`${f.project}/${f.date}`]}
+                     wells={wells[f.folder]} open={laneOf(f)==="standard"&&!!openW[f.folder]} showProject
                      onWells={onWells} onLog={onLog} onAgain={onAgain}
                      onHold={onHold} onResume={onResume} onPriority={onPriority}/>;
   return (<>
@@ -517,22 +530,22 @@ function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onRe
                      waiting={next.length>0} onLog={onLog}/>}
     <div className="sec now-sec">
       <div className="sec-h"><div className="sec-t">Running now</div>
-        <div className="sec-d">{now.length?`${now.length} date${now.length===1?"":"s"} being analysed, by whoever started ${now.length===1?"it":"them"}`
+        <div className="sec-d">{now.length?`${dateCount(now)} date${dateCount(now)===1?"":"s"} being analysed`
                                           :"Nothing is being analysed right now"}</div></div>
       {now.length>0&&<div className="ledger now">{now.map(row)}</div>}
     </div>
     {next.length>0&&<div className="sec">
       <div className="sec-h"><div className="sec-t">Next in line</div>
-        <div className="sec-d">{next.length} date{next.length===1?"":"s"} waiting, first in line at the top</div></div>
+        <div className="sec-d">{dateCount(next)} date{dateCount(next)===1?"":"s"} waiting, first in line at the top</div></div>
       <div className="ledger">{next.map(row)}</div>
     </div>}
     {Object.entries(byProj).map(([p,fs])=>(
       <div className="sec" key={p}>
         <div className="ledger">
           <div className="proj"><span className="proj-n">{prettyProject(p)}</span>
-            <span className="proj-c">{fs.length} date{fs.length===1?"":"s"} · {fs.filter(f=>folderState(f.jobs)==="done").length} done</span></div>
-          {fs.map(f=><Line key={f.folder} f={f} i={i++} report={reports[`${p}/${f.date}`]}
-                           wells={wells[f.folder]} open={!!openW[f.folder]}
+            <span className="proj-c">{fs.length} run{fs.length===1?"":"s"} · {fs.filter(f=>folderState(f.jobs)==="done").length} done</span></div>
+          {fs.map(f=><Line key={f.folder+laneOf(f)} f={f} i={i++} report={reports[`${p}/${f.date}`]}
+                           wells={wells[f.folder]} open={laneOf(f)==="standard"&&!!openW[f.folder]}
                            onWells={onWells} onLog={onLog} onAgain={onAgain}
                            onHold={onHold} onResume={onResume} onPriority={onPriority}/>)}
         </div>
@@ -550,7 +563,9 @@ function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onRe
 }
 
 /* ── Add recordings tab ───────────────────────────────────────────────── */
-function AddRecordings({projects,cfg,toast,ask,onQueued}){
+const pipelineName=lane=>({standard:"MEA Orchestration",nextflow:"Nextflow",both:"MEA Orchestration + Nextflow"})[lane];
+const laneOf=f=>f.jobs[0]?.job==="nextflow"?"nextflow":"standard";
+function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane}){
   const watched=(projects||[]).filter(p=>p.exists!==false);
   const first=(watched.find(p=>!p.paused)||watched[0])?.path||"";
   const [dir,setDir]=useState(()=>recall("mea-add-dir")||first);
@@ -559,29 +574,41 @@ function AddRecordings({projects,cfg,toast,ask,onQueued}){
   const [sel,setSel]=useState({});
   const [again,setAgain]=useState(false);
   const [prio,setPrio]=useState(false);
-  const [lane,setLane]=useState("standard");
+  const [lane,setLane]=useState(cfg.nextflow_enabled?initialLane:"standard");
   const nfOn=!!cfg?.nextflow_enabled, nfBad=(cfg?.nextflow_problems||[]).join(" ");
   const [busy,setBusy]=useState(false);
   const [browse,setBrowse]=useState(false);
   const [checking,setChecking]=useState(false);
 
   const [unchecked,setUnchecked]=useState(0);
+  const currentFolder=useRef(0);
   const load=useCallback(async path=>{
-    setEntries(null);setSel({});setUnchecked(0);
+    const request=++currentFolder.current;
+    setEntries(null);setSel({});setUnchecked(0);setAgain(false);
     try{
       const r=await api("/api/browse",{method:"POST",body:JSON.stringify({path,budget:20})});
+      if(request!==currentFolder.current)return;
       setDir(r.path);remember("mea-add-dir",r.path);
-      const runs=(r.entries||[]).filter(x=>x.is_run);
-      setEntries(runs);setUnchecked(r.unchecked||0);
-      setInfo({});
-      if(runs.length){
-        setChecking(true);
-        try{const ins=await api("/api/queue/inspect",{method:"POST",body:JSON.stringify({folders:runs.map(x=>x.path)})});
-            const by={};(ins.folders||[]).forEach(f=>{by[f.path]=f;});setInfo(by);}
-        finally{setChecking(false);}
-      }
-    }catch(e){setEntries([]);setChecking(false);toast("Could not read that folder",e.message,"error");}
+      setEntries((r.entries||[]).filter(x=>x.is_run));setUnchecked(r.unchecked||0);
+    }catch(e){if(request===currentFolder.current){setEntries([]);toast("Could not read that folder",e.message,"error");}}
   },[toast]);
+  // Switching pipelines rechecks the dates without browsing the project again.
+  useEffect(()=>{
+    setInfo({});setAgain(false);
+    if(!entries?.length){setChecking(false);return;}
+    let cancelled=false;
+    setChecking(true);
+    api("/api/queue/inspect",{method:"POST",body:JSON.stringify({folders:entries.map(x=>x.path),lane})})
+      .then(ins=>{
+        if(cancelled)return;
+        const rows=ins.folders||[];
+        setInfo(Object.fromEntries(rows.map(f=>[f.path,f])));
+        setSel(prev=>{const next={...prev};rows.forEach(f=>{if(!f.jobs?.length)delete next[f.path];});return next;});
+      })
+      .catch(e=>{if(!cancelled)toast("Could not check earlier results",e.message,"error");})
+      .finally(()=>{if(!cancelled)setChecking(false);});
+    return()=>{cancelled=true;};
+  },[entries,lane,toast]);
   // Open where this person last looked, else the first watched project.
   const started=useRef(false);
   useEffect(()=>{const at=recall("mea-add-dir")||first;
@@ -595,25 +622,29 @@ function AddRecordings({projects,cfg,toast,ask,onQueued}){
   const gone=p=>(info[p]?.jobs||[]).some(x=>x.previous&&!x.previous.output_exists);
   const byWhom=p=>[...new Set((info[p]?.jobs||[]).filter(x=>x.analysed&&x.previous.by).map(x=>x.previous.by))].join(", ");
   const prevLines=p=>(info[p]?.jobs||[]).filter(x=>x.analysed).map(x=>{const v=x.previous;
-    return `${x.label}: analysed${v.by?` by ${v.by}`:""}${v.finished?` on ${whenStarted(v.finished)}`:""}. Results: ${v.output}`;});
+    return `${x.job?jobName(x.job):x.label}: analysed${v.by?` by ${v.by}`:""}${v.finished?` on ${whenStarted(v.finished)}`:""}. Results: ${v.output}`;});
   const chosen=Object.keys(sel).filter(k=>sel[k]);
   const chosenDone=chosen.filter(done).length;
-  const fresh=(entries||[]).filter(x=>!done(x.path)&&x.finished!==false);
+  const eligible=p=>!info[p]||info[p].jobs?.length>0;
+  const fresh=(entries||[]).filter(x=>eligible(x.path)&&!done(x.path)&&x.finished!==false);
+  const unavailable=lane!=="standard"&&(!nfOn||!!nfBad);
 
   const go=async()=>{
+    if(unavailable||checking||busy)return;
     if(chosenDone&&again&&!(await ask({title:"Analyse again?",ok:"Analyse again",
-      body:`${chosenDone} of these dates were already analysed. Their results will be computed again and replaced.\n\n`+
+      body:`${chosenDone} of these dates were already analysed. ${lane==="nextflow"?"Nextflow keeps finished wells.":"This can replace MEA Orchestration results."}\n\n`+
         chosen.filter(done).map(p=>`${prettyDate(p.split("/").pop()).big} ${prettyDate(p.split("/").pop()).year}\n`+
           prevLines(p).map(l=>"  • "+l).join("\n")).join("\n\n")})))return;
     setBusy(true);
     try{
       const r=await api("/api/queue",{method:"POST",body:JSON.stringify({folders:chosen,rerun:again,priority:prio,
-        lane:nfOn?lane:"standard"})});
+        lane})});
       const n=new Set(r.queued.map(q=>q.path)).size;
-      const sk=(r.skipped||[]).filter(x=>x.job);
+      const sk=r.skipped||[];
+      const nf=r.queued.some(q=>q.job==="nextflow"), own=r.queued.some(q=>q.job!=="nextflow");
       toast(`${n} date${n===1?"":"s"} added`+(prio?" as priority":"")+
-        (nfOn&&lane!=="standard"?(lane==="both"?", with Nextflow too":" for Nextflow"):""),(prio?"They go ahead of every regular date still waiting. ":"They will be analysed in order. ")+"Follow them under Progress."+
-        (sk.length?`\n\nNot added:\n`+sk.map(x=>`${x.path.split("/").pop()}: ${x.reason}`).join("\n"):""));
+        " for "+pipelineName(nf?(own?"both":"nextflow"):"standard"),(prio?"They go ahead of every regular date still waiting. ":"They will be analysed in order. ")+"Follow them under Progress."+
+        (sk.length?`\n\nNot added:\n`+sk.map(x=>`${x.path.split("/").pop()} ${x.job?jobName(x.job):""} — ${x.reason}`).join("\n"):""));
       setSel({});setPrio(false);onQueued();
     }catch(e){toast("Nothing was added",e.message,"error");}
     finally{setBusy(false);}
@@ -621,12 +652,25 @@ function AddRecordings({projects,cfg,toast,ask,onQueued}){
 
   return (<div className="rise">
     <div className="sec-h"><div className="sec-t">Add recordings</div>
-      <div className="sec-d">Tick the recording dates you want analysed, then press the button at the bottom.</div></div>
+      <div className="sec-d">Choose a project and tick the recording dates you want to analyse.</div></div>
+    <div className="pipeline-choice">
+      {nfOn?<label title={nfBad||"Choose how to analyse the selected dates"}>Pipeline
+        <select className="sel" aria-label="Pipeline" value={lane} disabled={busy}
+          onChange={e=>{setLane(e.target.value);setAgain(false);}}>
+          <option value="standard">MEA Orchestration</option>
+          <option value="nextflow" disabled={!!nfBad}>Nextflow</option>
+          <option value="both" disabled={!!nfBad}>Both pipelines</option>
+        </select></label>:<b>MEA Orchestration</b>}
+      <span className="hint">{lane==="standard"?"Network analysis and activity scans follow the lab settings.":
+        lane==="nextflow"?"Sort spikes in Network recordings with KiloSort. Allow several hours per well.":
+        "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."}</span>
+      {nfOn&&nfBad&&<span role="status">Nextflow is unavailable. {nfBad}</span>}
+    </div>
     <div className="card" style={{marginBottom:18}}><div className="card-b" style={{display:"flex",gap:12,alignItems:"center",flexWrap:"wrap"}}>
-      <Folder s={18}/><div style={{flex:1,minWidth:0}}>
+      <Folder s={18}/><div style={{flex:"1 1 220px",minWidth:0}}>
         <div className="hint-s">Looking in</div>
         <div className="mono" style={{wordBreak:"break-all"}}>{dir||"— add a project to watch under Settings, or look somewhere else"}</div></div>
-      {watched.length>1&&<select className="sel" aria-label="Watched project" style={{maxWidth:280}}
+      {watched.length>1&&<select className="sel" aria-label="Watched project" style={{maxWidth:"min(280px,100%)"}}
         value={watched.some(p=>p.path===dir)?dir:""} onChange={e=>e.target.value&&load(e.target.value)}>
         {!watched.some(p=>p.path===dir)&&<option value="">Another folder</option>}
         {watched.map(p=><option key={p.path} value={p.path}>{prettyProject(p.name)}</option>)}</select>}
@@ -635,7 +679,9 @@ function AddRecordings({projects,cfg,toast,ask,onQueued}){
       {browse&&<div style={{flexBasis:"100%"}}><Browser initial={dir} onClose={()=>setBrowse(false)} onPick={p=>load(p)}/></div>}
     </div></div>
 
-    {entries===null
+    {entries===null&&!dir
+      ? <div className="empty"><div className="empty-t">Choose a project to see its recording dates.</div></div>
+      :entries===null
       ? <div className="tiles">{[0,1,2,3,4,5].map(k=><div key={k} className="skel" style={{height:96}}/>)}</div>
       : entries.length===0
         ? <Callout kind="amber" icon={<Alert s={17}/>}>No recording dates were found in this folder{unchecked?
@@ -653,17 +699,17 @@ function AddRecordings({projects,cfg,toast,ask,onQueued}){
             <div className="tiles">
               {entries.map((x,k)=>{
                 const dt=prettyDate(x.name), on=!!sel[x.path], dn=done(x.path), fl=busyBy(x.path)?.in_flight;
-                const jobs=(info[x.path]?.jobs||[]).map(j=>j.label).join(" + ");
+                const jobs=(info[x.path]?.jobs||[]).map(j=>j.job?jobName(j.job):j.label).join(" + ");
                 const who=dn?byWhom(x.path):"";
                 return (
                   <label key={x.path} className="tile" data-on={on} data-done={dn} style={{"--i":k}}>
-                    <input type="checkbox" checked={on} onChange={()=>setSel(v=>({...v,[x.path]:!v[x.path]}))}/>
+                    <input type="checkbox" checked={on} disabled={!eligible(x.path)} onChange={()=>setSel(v=>({...v,[x.path]:!v[x.path]}))}/>
                     {fl?<span className="t-tag copy">{fl.status==="running"?"analysing":"in queue"}</span>
                       :dn?<span className="t-tag done">analysed</span>:partly(x.path)?<span className="t-tag copy">partly done</span>
                       :x.finished===false?<span className="t-tag copy">copying</span>:null}
                     <div className="t-date">{dt.big}</div>
                     <div className="t-code">{dt.year} · {x.name}</div>
-                    <div className="t-what">{jobs||info[x.path]?.note||" "}</div>
+                    <div className="t-what">{jobs||(lane==="nextflow"&&info[x.path]?"No Network recording":info[x.path]?.note)||" "}</div>
                     {fl&&fl.by&&<div className="t-who">started by {fl.by}</div>}
                     {!fl&&who&&<div className="t-who">by {who}</div>}
                     {!fl&&!dn&&gone(x.path)&&<div className="t-who">earlier results were deleted</div>}
@@ -682,22 +728,18 @@ function AddRecordings({projects,cfg,toast,ask,onQueued}){
             {prevLines(p).map((l,i)=><div key={i} className="mono-s">{l}</div>)}</div>)}
           <label style={{display:"flex",gap:8,alignItems:"center",marginTop:6,fontSize:13,cursor:"pointer"}}>
             <input type="checkbox" checked={again} onChange={e=>setAgain(e.target.checked)}/>
-            Run {chosenDone===1?"it":"them"} again anyway (otherwise {chosenDone===1?"it is":"they are"} skipped)</label></div>}
+            {lane==="nextflow"?"Check for missing wells again. Finished wells are kept.":"Run MEA Orchestration again for completed dates"}</label></div>}
       </div>
-      {nfOn&&<label className="prio-pick" title={nfBad||"The Bench’s own analysis, Varda’s Nextflow pipeline on the Network recordings, or both. Nextflow results go to their own folder."}>
-        Pipeline <select className="sel" aria-label="Pipeline" value={lane} onChange={e=>setLane(e.target.value)}>
-          <option value="standard">MEA Bench</option>
-          <option value="nextflow" disabled={!!nfBad}>Nextflow (Varda)</option>
-          <option value="both" disabled={!!nfBad}>Both</option></select></label>}
+      <b>{pipelineName(lane)}</b>
       <label className="prio-pick" title="Priority dates are analysed before every regular date still waiting. Nothing already running is stopped.">
         <input type="checkbox" checked={prio} onChange={e=>setPrio(e.target.checked)}/> Priority — before the dates already waiting</label>
-      <button className="btn lite" disabled={busy} onClick={go}>
+      <button className="btn lite" disabled={busy||checking||unavailable||chosen.some(p=>!eligible(p))} onClick={go}>
         {busy?<span className="spin"/>:<Play s={12}/>} Analyse {chosen.length} date{chosen.length===1?"":"s"}</button>
     </div>}
   </div>);
 }
 
-/* ── AI report tab ────────────────────────────────────────────────────── */
+/* ── Reports tab ────────────────────────────────────────────────────── */
 // The first-look report covers the whole project; it is rebuilt after each export.
 function FirstLookLine({r,enabled,onBuild}){
   const st=r?.state, busy=st==="queued"||st==="running";
@@ -770,7 +812,7 @@ function AiReport({cfg,reports,toast}){
   return (<div className="rise">
     <div className="sec">
       <div className="sec-h"><div className="sec-t">Finished reports</div>
-        <div className="sec-d">One report per recording date. It opens in a new tab.</div></div>
+        <div className="sec-d">MEA Orchestration reports open in a new tab. Find Nextflow results under Progress → Details.</div></div>
       {list.length===0
         ? <div className="card"><div className="empty"><div className="empty-t">No reports yet</div>
             <div className="empty-d">{auto?"A report is made automatically when analysed dates finish. You can also make them below.":
@@ -1033,15 +1075,13 @@ function ClusterSettings({cfg,setT,shared,toast,sorting}){
           </div>}
           <div style={{marginTop:22}}>
             <Switch id="nf" checked={!!cfg.nextflow_enabled} onChange={v=>setT("nextflow_enabled",v)}
-                    label="Offer Varda’s Nextflow pipeline for dates added by hand"
-                    hint={"A second lane: Varda’s MEA-ephys pipeline (Maxwell conversion, Kilosort4 and every later stage) on the cluster, "+
-                      "with a whole computer and its graphics card booked for the date. Never for watched projects or old projects. "+
-                      "Its results go to their own folder, next to the Bench’s."}/>
+                    label="Offer Nextflow for dates added by hand"
+                    hint="Nextflow uses KiloSort on labtower1 and labtower2 for Network recordings. Watched projects and the Master Sheet always use MEA Orchestration."/>
             {cfg.nextflow_enabled&&<div className="row2" style={{marginTop:10}}>
               <div className="f"><label className="f-l" htmlFor="cl-nfout">Nextflow results folder</label>
                 <input id="cl-nfout" className="inp mono" value={cfg.nextflow_output_dir||""} onChange={e=>setT("nextflow_output_dir",e.target.value)}/>
                 <span className="hint-s">Each date in &lt;project&gt;/&lt;date&gt;: every well’s final bundle and Nextflow’s own reports.</span></div>
-              {num("nextflow_max_jobs","Nextflow dates on the cluster at once","Each holds a computer and its graphics card for hours.",1,3)}
+              {num("nextflow_max_jobs","Nextflow wells on the cluster at once","Each holds a computer and its graphics card for hours, one well per computer: labtower1 and labtower2.",1,2)}
             </div>}
             {cfg.nextflow_enabled&&(cfg.nextflow_problems||[]).length>0&&<div style={{marginTop:10}}>
               <Callout kind="amber" icon={<Alert s={17}/>}>{cfg.nextflow_problems.join(" ")}</Callout></div>}
@@ -1125,7 +1165,7 @@ function Settings({cfg,setCfg,schema,shared,onSave,busy,toast,ask,user,projects,
     <div className="sec">
       <div className="sec-h"><div className="sec-t">Where results go</div></div>
       <div className="card"><div className="card-b">
-        <div className="f" style={{marginBottom:0}}><label className="f-l" htmlFor="out">Results go to</label>
+        <div className="f" style={{marginBottom:0}}><label className="f-l" htmlFor="out">MEA Orchestration results folder</label>
           <div className="f-row"><input id="out" className="inp mono" value={cfg.driver_options.output_dir??""}
                  onChange={e=>setO("output_dir",e.target.value||null)}/>
             <button className="btn" onClick={()=>setBr(br==="out"?null:"out")}><Folder s={15}/> Choose</button></div>
@@ -1138,7 +1178,7 @@ function Settings({cfg,setCfg,schema,shared,onSave,busy,toast,ask,user,projects,
     </div>
 
     <div className="sec">
-      <div className="sec-h"><div className="sec-t">What to analyse</div></div>
+      <div className="sec-h"><div className="sec-t">MEA Orchestration · What to analyse</div></div>
       <div className="card"><div className="card-b">
         <Switch id="net" checked={cfg.run_network} onChange={v=>setT("run_network",v)}
                 label="Network analysis" hint="Spikes and network bursts from each well's network recording."/>
@@ -1220,7 +1260,7 @@ function Settings({cfg,setCfg,schema,shared,onSave,busy,toast,ask,user,projects,
           </div>);})}
         <div style={{marginTop:16}}><button className="btn" onClick={doPreview}><Lines s={14}/> Show the exact command</button></div>
         {preview&&(preview.commands||[]).map(c=><div key={c.job} style={{marginTop:10}}>
-          <div className="hint-s" style={{marginBottom:4}}>{c.job_label}{preview.example_run?` · for ${preview.example_run}`:""}</div><Code text={c.command}/></div>)}
+          <div className="hint-s" style={{marginBottom:4}}>MEA Orchestration · {c.job_label}{preview.example_run?` · for ${preview.example_run}`:""}</div><Code text={c.command}/></div>)}
       </div></div>
     </details>
 
@@ -1243,7 +1283,7 @@ const RUN_SAY={done:["Done","ok"],failed:["Failed","bad"],interrupted:["Interrup
   preempted:["Paused for someone's date","wait"],running:["Analysing","run"],
   dispatched:["Starting","queue"],queued:["In line","queue"],detected:["Found (test mode)","wait"]};
 const runSay=st=>RUN_SAY[st]||[st||"—","wait"];
-const jobName=j=>j==="activity"?"Activity scan":j==="nextflow"?"Nextflow (Varda's pipeline)":"Network analysis";
+const jobName=j=>j==="nextflow"?"Nextflow":"MEA Orchestration · "+(j==="activity"?"Activity scan":"Network analysis");
 // The watcher's once-a-minute "still running" note; not a step.
 const HEARTBEAT=/^running .+ · last log output .+ ago$/;
 const goRun=id=>{if(id)location.hash="run/"+id;};
@@ -1311,12 +1351,13 @@ function RunCard({r}){
     <div className="rc-top"><span className="rc-date">{dt.big} {dt.year}</span><span className={"stamp "+k}>{say}</span></div>
     <div className="hint-s">{prettyProject(r.project)} · {jobName(r.job)}</div>
     {r.started_by&&<div className="hint-s">{startedBy(r)}</div>}
-    {r.job==="network"&&<>
-      <div className="bar"><i style={{width:`${p.fraction?Math.round(100*p.fraction):3}%`}}/></div>
+    {(r.job==="network"||r.job==="nextflow"&&p.total>0)&&<>
+      <div className="bar"><i style={{width:`${p.fraction!=null?Math.round(100*p.fraction):0}%`}}/></div>
       <div className="rc-meta">{p.total?<b>{p.done} of {p.total} wells</b>:<b>{p.done||0} wells finished</b>}
         {p.seconds_left!=null&&<span> · about {dur(p.seconds_left)} left</span>}</div>
     </>}
-    <div className="hint-s">Running for {dur(r.elapsed_s)}{r.last_output_age_s!=null&&` · last activity ${dur(r.last_output_age_s)} ago`}</div>
+    <div className="hint-s">{r.elapsed_s!=null?"Running for "+dur(r.elapsed_s):"In progress"}
+      {r.last_output_age_s!=null&&r.job!=="nextflow"&&" · last activity "+dur(r.last_output_age_s)+" ago"}</div>
     {r.conversion_summary&&<div className="hint-s">NWB: {r.conversion_summary.converted} converted, {r.conversion_summary.reused} reused</div>}
   </button>);
 }
@@ -1335,7 +1376,7 @@ function HistoryTable({fixedLimit}){
       <select className="sel" value={f.project} onChange={e=>setF({...f,project:e.target.value})} aria-label="Project">
         <option value="">All projects</option>{(data.projects||[]).map(p=><option key={p} value={p}>{prettyProject(p)}</option>)}</select>
       <select className="sel" value={f.job} onChange={e=>setF({...f,job:e.target.value})} aria-label="Analysis">
-        <option value="">Both analyses</option><option value="network">Network analysis</option><option value="activity">Activity scan</option></select>
+        <option value="">All analyses</option>{["network","activity","nextflow"].map(j=><option key={j} value={j}>{jobName(j)}</option>)}</select>
       <select className="sel" value={f.status} onChange={e=>setF({...f,status:e.target.value})} aria-label="Outcome">
         <option value="">Any outcome</option><option value="done">Done</option><option value="failed">Failed</option>
         <option value="interrupted">Interrupted</option><option value="held">On hold</option><option value="preempted">Paused for someone's date</option><option value="running,dispatched,queued">Running or starting</option></select>
@@ -1489,7 +1530,7 @@ function OldProjects({user,toast,goSettings,reports,host}){
   const retry=paths=>post("/api/backfill/retry",{paths},r=>[`${r.requeued} date${r.requeued===1?"":"s"} back in line`,"They start again when the bench is free."]);
   return (<div className="rise">
     <div className="slots">
-      <span className={"dot "+line[0]}/>{line[1]}
+      <span className={"dot "+line[0]}/>MEA Orchestration · {line[1]}
       <span style={{marginLeft:"auto",display:"flex",gap:8,flexWrap:"wrap"}}>
         {s.paused_by&&<button className="btn sm ink" disabled={!user||busy} onClick={()=>post("/api/backfill/carry-on",{},()=>["The Master Sheet carries on","The next one starts when the bench is free."])}>Carry on</button>}
         <button className="btn sm" disabled={!user||busy||s.reading} onClick={()=>post("/api/backfill/read",{},r=>r.started?["Reading the master sheet","Listing every date takes a few minutes."]:["Already reading it",""])}>
@@ -1618,7 +1659,7 @@ function MasterSheetBrief({m,goMaster}){
   const first=new Set(m.first||[]);
   return (<div className="sec">
     <div className="sec-h"><div className="sec-t">Master Sheet</div>
-      <div className="sec-d">Old projects from the lab's master sheet, analysed when nobody needs the bench</div>
+      <div className="sec-d">Old projects from the lab's master sheet run with MEA Orchestration when the bench is free</div>
       <button className="btn sm" style={{marginLeft:"auto"}} onClick={goMaster}>Open the Master Sheet</button></div>
     <div className="card"><div className="card-b">
       <div style={{display:"flex",alignItems:"center",gap:9,flexWrap:"wrap",fontWeight:500}}>
@@ -1638,7 +1679,47 @@ function MasterSheetBrief({m,goMaster}){
   </div>);
 }
 
-function Dashboard({user,goSettings,goMaster,toast}){
+// Decorative illustrations only. Run progress below always comes from the bench.
+function SignalArt({sorted}){
+  return <svg className="signal-art" aria-hidden="true" viewBox="0 0 180 120">
+    {sorted?Array.from({length:9},(_,i)=><path key={i} stroke="currentColor" fill="none"
+      strokeWidth="1.6" opacity={.26+.08*i} transform={"translate(0 "+(i*4-16)+")"}
+      d={"M0 55 Q22 53 37 55 T64 48 C71 42 76 "+(116-i*2)+" 83 95 S90 "+(1+i*2)+" 101 22 S107 70 124 61 Q133 52 140 55 T180 55"}/>):
+      Array.from({length:12*8},(_,i)=>{
+        const x=i%12,y=Math.floor(i/12),v=Math.exp(-((x-6)**2+(y-3)**2)/10)*(.68+.3*Math.sin(i*14));
+        return <circle key={i} cx={8+x*15} cy={7+y*15} r={2+v*5} fill="currentColor" opacity={.18+v}/>;
+      })}
+  </svg>;
+}
+
+function PipelineStart({cfg,choose,goReports}){
+  const on=cfg.nextflow_enabled, problem=(cfg.nextflow_problems||[]).join(" ");
+  const standard=cfg.run_network&&cfg.run_activity?"Network activity and whole-chip activity maps.":
+    cfg.run_network?"Network activity for each recorded well.":cfg.run_activity?"Whole-chip activity maps.":"Choose analyses in Settings.";
+  return <section className="start" aria-labelledby="start-title">
+    <div className="start-head">
+      <div><h2 id="start-title">Analyse recordings</h2>
+        <p>{on?"Choose a pipeline, then pick your recording dates.":"Pick your recording dates to get started."}</p></div>
+      <button className="btn" onClick={goReports}><Doc/> View reports</button>
+    </div>
+    <div className="choices">
+      <button className="pipe" onClick={()=>choose("standard")}>
+        <SignalArt/><span className="pipe-tag">Default</span>
+        <strong>MEA Orchestration</strong><span>{standard}</span>
+        <span className="choose">Choose dates <Chev/></span>
+      </button>
+      {on&&<button className="pipe nf" disabled={!!problem} onClick={()=>choose("nextflow")}>
+        <SignalArt sorted/><span className="pipe-tag">KiloSort</span>
+        <strong>Nextflow</strong><span>Sort spikes in Network recordings with KiloSort. Allow several hours per well.</span>
+        <span className="choose">{problem?"Unavailable":<>Choose dates <Chev/></>}</span>
+      </button>}
+    </div>
+    {on&&(problem?<p role="status">Nextflow is unavailable. {problem}</p>:
+      <button className="btn ghost both" onClick={()=>choose("both")}>Use both pipelines <Chev/></button>)}
+  </section>;
+}
+
+function Dashboard({user,cfg,choose,goReports,goProgress,goSettings,goMaster,toast}){
   const [ov,setOv]=useState(null);
   const [sys,setSys]=useState(null);
   const [busy,setBusy]=useState(false);
@@ -1654,18 +1735,12 @@ function Dashboard({user,goSettings,goMaster,toast}){
   const lim=ov.limits||{}, act=ov.active_jobs||{};
   const projs=ov.projects||[], on=projs.filter(p=>!p.paused);
   return (<div className="rise">
-    <div className="slots">
-      <span className={"dot "+(ov.watching&&on.length?"ok":"wait")}/>{ov.watching&&on.length
-        ?`Watching ${on.length} project${on.length===1?"":"s"} for new recordings`:"Not watching for new recordings"}
-      <span className="hint-s">· Network analyses {ov.executor==="slurm"?"on the lab cluster":"running"} {act.network||0} of {lim.network||1} · Activity scans {act.activity||0} of {lim.activity||1}</span>
-    </div>
-
+    <PipelineStart cfg={cfg} choose={choose} goReports={goReports}/>
     <div className="sec">
-      <div className="sec-h"><div className="sec-t">Watched projects</div>
-        <div className="sec-d">{projs.length?"New dates in these folders are analysed automatically, one at a time, first come first served":
-          "None yet"}</div>
-        <button className="btn sm" style={{marginLeft:"auto"}} onClick={goSettings}>{projs.length?"Add or change":"Add a project"}</button></div>
-      {projs.length>0&&<div className="ledger">{projs.map(p=><ProjectRow key={p.path} p={p} watching={!!ov.watching} user={user}/>)}</div>}
+      <div className="sec-h"><div className="sec-t">Running now</div>
+        <div className="sec-d">{ov.running.length?"People's dates. Click a run for its wells, steps and log":"No one's date is being analysed at the moment"}</div>
+        <button className="btn sm" style={{marginLeft:"auto"}} onClick={goProgress}>View progress <Chev/></button></div>
+      {ov.running.length>0&&<div className="runcards">{ov.running.map(r=><RunCard key={r.id} r={r}/>)}</div>}
     </div>
 
     <div className="sec">
@@ -1686,22 +1761,31 @@ function Dashboard({user,goSettings,goMaster,toast}){
           </div>))}</div>}
     </div>
 
+    <div className="slots">
+      <span className={"dot "+(ov.watching&&on.length?"ok":"wait")}/>{ov.watching&&on.length
+        ?`Watching ${on.length} project${on.length===1?"":"s"} for new recordings`:"Not watching for new recordings"}
+      <span className="hint-s">· MEA Orchestration · Network analyses {ov.executor==="slurm"?"on the lab cluster":"running"} {act.network||0} of {lim.network||1} · Activity scans {act.activity||0} of {lim.activity||1}</span>
+      {cfg.nextflow_enabled&&<span className="hint-s">· Nextflow · {act.nextflow||0} of 1 date</span>}
+    </div>
+
     <div className="sec">
-      <div className="sec-h"><div className="sec-t">Running now</div>
-        <div className="sec-d">{ov.running.length?"People's dates. Click a run for its wells, steps and log":"No one's date is being analysed at the moment"}</div></div>
-      {ov.running.length>0&&<div className="runcards">{ov.running.map(r=><RunCard key={r.id} r={r}/>)}</div>}
+      <div className="sec-h"><div className="sec-t">Watched projects</div>
+        <div className="sec-d">{projs.length?"MEA Orchestration analyses new recordings while watching is on.":
+          "None yet"}</div>
+        <button className="btn sm" style={{marginLeft:"auto"}} onClick={goSettings}>{projs.length?"Add or change":"Add a project"}</button></div>
+      {projs.length>0&&<div className="ledger">{projs.map(p=><ProjectRow key={p.path} p={p} watching={!!ov.watching} user={user}/>)}</div>}
     </div>
 
     <MasterSheetBrief m={ov.master} goMaster={goMaster}/>
 
     <div className="sec">
-      <div className="sec-h"><div className="sec-t">The computer</div><div className="sec-d">Updates every few seconds</div></div>
-      <SysHealth sys={sys}/>
+      <div className="sec-h"><div className="sec-t">Run history</div><div className="sec-d">Every analysis run, newest first</div></div>
+      <div className="card"><div className="card-b"><HistoryTable/></div></div>
     </div>
 
     <div className="sec">
-      <div className="sec-h"><div className="sec-t">Run history</div><div className="sec-d">Every analysis run, newest first</div></div>
-      <div className="card"><div className="card-b"><HistoryTable/></div></div>
+      <div className="sec-h"><div className="sec-t">The computer</div><div className="sec-d">Updates every few seconds</div></div>
+      <SysHealth sys={sys}/>
     </div>
 
     <div className="sec">
@@ -1757,7 +1841,7 @@ function RunDetail({id,onLog,onBack}){
       <div className="acts" style={{alignItems:"center"}}>
         <span className={"stamp "+k} style={{fontSize:13}}>{say}</span>
         {report&&<a className="btn ink sm" target="_blank" rel="noopener" href={`/api/reports/view?path=${encodeURIComponent(report.path)}`}><Doc s={14}/> Report</a>}
-        <FirstLookLink project={d.project}/>
+        {d.job!=="nextflow"&&<FirstLookLink project={d.project}/>}
         {d.log&&<button className="btn sm" onClick={()=>onLog(d.log,`${dt.big} ${dt.year} · ${jobName(d.job)}`)}><Lines s={14}/> Log</button>}
       </div>
     </div>
@@ -1768,7 +1852,7 @@ function RunDetail({id,onLog,onBack}){
       <div className="tal"><div className="tal-k">Started</div><div className="rd-v">{d.started_at?ago(d.started_at):"—"}</div></div>
       <div className="tal"><div className="tal-k">{["done","failed","interrupted","held","preempted"].includes(d.status)?"Took":"Running for"}</div><div className="rd-v">{d.elapsed_s!=null?dur(d.elapsed_s):"—"}</div></div>
       <div className="tal"><div className="tal-k">Finished</div><div className="rd-v">{d.completed_at?ago(d.completed_at):"not yet"}</div></div>
-      <div className="tal"><div className="tal-k">Wells</div><div className="rd-v">{d.job==="network"?
+      <div className="tal"><div className="tal-k">Wells</div><div className="rd-v">{d.job==="nextflow"?(p.total?p.done+" of "+p.total+" finished":"—"):d.job==="network"?
         `${(ls.counts||{}).complete||0} finished${(ls.counts||{}).earlier?` · ${ls.counts.earlier} analysed earlier`:""}${(ls.counts||{}).empty?` · ${ls.counts.empty} empty`:""}${probs.length?` · ${probs.length} problem${probs.length===1?"":"s"}`:""}`:((ls.summary||{}).wells??"—")}</div></div>
     </div>
 
@@ -1778,7 +1862,7 @@ function RunDetail({id,onLog,onBack}){
     {d.job==="network"&&!["done","failed","interrupted","held","preempted"].includes(d.status)&&<div className="sec">
       <div className="sec-h"><div className="sec-t">Progress</div></div>
       <div className="card"><div className="card-b">
-        <div className="bar" style={{height:10}}><i style={{width:`${p.fraction?Math.round(100*p.fraction):3}%`}}/></div>
+        <div className="bar" style={{height:10}}><i style={{width:`${p.fraction!=null?Math.round(100*p.fraction):0}%`}}/></div>
         <div style={{marginTop:8}}>{p.total?<b>{p.done} of {p.total} wells done</b>:<b>{p.done||0} wells done</b>}
           {p.seconds_left!=null&&<span> · about {dur(p.seconds_left)} left</span>}
           {!p.expected_known&&<span className="hint-s"> · counting this date's wells…</span>}
@@ -1822,7 +1906,7 @@ function RunDetail({id,onLog,onBack}){
       </tbody></table></div></div></div></div>}
 
     <div className="sec">
-      <div className="sec-h"><div className="sec-t">What it produced</div></div>
+      <div className="sec-h"><div className="sec-t">{d.job==="nextflow"?"Where to find results and logs":"What it produced"}</div></div>
       <div className="card"><div className="card-b">{(d.outputs||[]).length===0?<div className="hint">Nothing yet.</div>:
         <div className="outs">{d.outputs.map((o,i)=><div className="out" key={i}>
           <div><b>{o.label}</b> <span className="hint-s">{o.count} {o.unit}{o.bytes!=null?` · ${fmtBytes(o.bytes)}`:""}</span></div>
@@ -1836,7 +1920,10 @@ function RunDetail({id,onLog,onBack}){
     <div className="sec">
       <div className="sec-h"><div className="sec-t">Settings it ran with</div></div>
       <div className="card"><div className="card-b">
-        {Object.keys(st).length===0?<div className="hint">Not recorded for this run (it happened before history was kept).</div>:
+        {d.job==="nextflow"?<dl className="kv"><dt>Pipeline</dt><dd>Nextflow</dd>
+          <dt>Spike sorting</dt><dd>KiloSort 4{st.nextflow_ks4_batch_size?" · batch size "+st.nextflow_ks4_batch_size:""}</dd>
+          <dt>Results</dt><dd className="mono">{d.output_dir||"See the log"}</dd></dl>
+          :Object.keys(st).length===0?<div className="hint">Not recorded for this run (it happened before history was kept).</div>:
         <dl className="kv">
           <dt>Spike sorting</dt><dd>{st.spike_sorting?"On":"Off (spike detection only)"}</dd>
           <dt>Converted to NWB first</dt><dd>{st.nwb_convert?`Yes (${st.nwb_compression==="maxwell"?"MaxWell compression":"standard compression"})`:"No"}</dd>
@@ -1845,7 +1932,7 @@ function RunDetail({id,onLog,onBack}){
           <dt>Recordings from</dt><dd className="mono">{st.watch_dir}</dd>
           <dt>Results to</dt><dd className="mono">{st.output_dir}</dd>
         </dl>}
-        {d.command&&<details className="adv"><summary><span className="chev"><Chev s={14}/></span>Exact command</summary><Code text={d.command}/></details>}
+        {d.job!=="nextflow"&&d.command&&<details className="adv"><summary><span className="chev"><Chev s={14}/></span>Exact command</summary><Code text={d.command}/></details>}
       </div></div>
     </div>
   </div>);
@@ -1862,6 +1949,7 @@ function App({user,onSignOut}){
     if(VIEWS.includes(h))return h;
     try{const t=localStorage.getItem("mea-tab");return VIEWS.includes(t)?t:"dashboard";}catch(e){return"dashboard";}});
   // A run's detail page has its own address (#run/<id>) so Back works.
+  const [initialLane,setInitialLane]=useState("standard");
   const [runId,setRunId]=useState(()=>location.hash.startsWith("#run/")?location.hash.slice(5):null);
   const [reports,setReports]=useState({});
   const [firstLook,setFirstLook]=useState({});   // {project: url of its first-look report}
@@ -1883,7 +1971,7 @@ function App({user,onSignOut}){
     if(!runId&&location.hash.slice(1)!==tab)history.replaceState(null,"","#"+tab);},[tab,runId]);
   useEffect(()=>{const h=()=>{const t=location.hash.slice(1);
     if(t.startsWith("run/")){setRunId(t.slice(4));window.scrollTo(0,0);return;}
-    setRunId(null);if(VIEWS.includes(t))setTab(t);};
+    setRunId(null);if(VIEWS.includes(t)){setInitialLane(history.state?.lane||"standard");setTab(t);}};
     addEventListener("hashchange",h);addEventListener("popstate",h);
     return()=>{removeEventListener("hashchange",h);removeEventListener("popstate",h);};},[]);
   useEffect(()=>{openWRef.current=openW;},[openW]);
@@ -1968,7 +2056,7 @@ function App({user,onSignOut}){
       <div className="skel" style={{height:96,marginTop:30}}/><div className="skel" style={{height:260,marginTop:20}}/></div>);
 
   const runs=status?.runs||[];
-  const active=(status?.active_jobs?.network||0)+(status?.active_jobs?.activity||0);
+  const active=(status?.active_jobs?.network||0)+(status?.active_jobs?.activity||0)+(status?.active_jobs?.nextflow||0);
   const watching=!!status?.running;
   const projects=status?.projects||cfg.watch_dirs||[];
   const watchingN=projects.filter(p=>!p.paused).length;
@@ -2035,7 +2123,7 @@ function App({user,onSignOut}){
   const onHold=async f=>{
     const dt=prettyDate(f.date), running=f.jobs.some(j=>j.status==="running");
     const paths=f.jobs.filter(j=>HOLDABLE.includes(j.status)).map(j=>j.path);
-    if(!(await ask({title:`Put ${dt.big} on hold?`,danger:running,ok:running?"Stop and hold":"Put on hold",
+    if(!(await ask({title:`Put ${dt.big} on hold? · ${pipelineName(laneOf(f))}`,danger:running,ok:running?"Stop and hold":"Put on hold",
       body:running?"Its analysis is running and will be stopped now. Wells that already finished keep their results, "+
         "so resuming it later repeats only the well that was in progress.":
         "It will be taken off the queue and kept for later. Nothing is deleted. Press Resume on it when you want it analysed."})))return;
@@ -2047,7 +2135,7 @@ function App({user,onSignOut}){
     run_(()=>api("/api/runs/priority",{method:"POST",body:JSON.stringify({paths,priority:on})}),
       on?"Priority":"Regular",on?`${dt.big} goes ahead of every regular date still waiting.`:`${dt.big} is back in the regular line.`);};
   const onResume=f=>{const dt=prettyDate(f.date);
-    run_(()=>api("/api/queue",{method:"POST",body:JSON.stringify({folders:[f.folder]})}),
+    run_(()=>api("/api/queue",{method:"POST",body:JSON.stringify({folders:[f.folder],lane:laneOf(f)})}),
       "Resumed",`${dt.big} is back in the queue.`);};
   const holdable=runs.filter(r=>HOLDABLE.includes(r.status));
   const resetQueue=async()=>{
@@ -2075,11 +2163,18 @@ function App({user,onSignOut}){
     const settled=folderState(f.jobs)==="done"&&wells[f.folder]&&!wells[f.folder].error;
     if(o&&!settled)fetchWells(f.folder,f.jobs.find(j=>j.job==="network")?.log);};
   const onLog=f=>{const j=f.jobs.find(x=>x.job==="network"&&x.log)||f.jobs.find(x=>x.log);if(!j)return;
-    const dt=prettyDate(f.date);const l={path:j.log,title:`${dt.big} ${dt.year} · ${j.job_label||j.job}`,lines:[]};
+    const dt=prettyDate(f.date);const l={path:j.log,title:`${dt.big} ${dt.year} · ${jobName(j.job)}`,lines:[]};
     setLog(l);loadLog(l);};
   const onAgain=async f=>{
     const dt=prettyDate(f.date);
-    const choice=await ask({title:`Analyse ${dt.big} again?`,ok:"Finish the rest",alt:"Redo every well",
+    if(laneOf(f)==="nextflow"){
+      if(await ask({title:"Finish this date with Nextflow?",ok:"Finish the rest",
+        body:"Nextflow keeps finished wells and runs only the ones without complete results."}))
+        run_(()=>api("/api/queue",{method:"POST",body:JSON.stringify({folders:[f.folder],lane:"nextflow",rerun:true})}),
+          "Added again","Nextflow will check for missing wells.");
+      return;
+    }
+    const choice=await ask({title:`Analyse ${dt.big} again with MEA Orchestration?`,ok:"Finish the rest",alt:"Redo every well",
       body:"Finish the rest: wells that already have results keep them, and only the others are analysed. "
         +"Use this after a date was stopped or had problems.\n\n"
         +"Redo every well: every well is analysed again from the beginning and its results are replaced. "
@@ -2087,14 +2182,14 @@ function App({user,onSignOut}){
     if(!choice)return;
     const redo=choice==="alt";
     run_(async()=>{for(const j of f.jobs)await api("/api/runs/reset",{method:"POST",body:JSON.stringify({path:j.path})});
-      await api("/api/queue",{method:"POST",body:JSON.stringify({folders:[f.folder],rerun:true,redo})});},
+      await api("/api/queue",{method:"POST",body:JSON.stringify({folders:[f.folder],lane:"standard",rerun:true,redo})});},
       "Added again",redo?`Every well of ${dt.big} will be analysed again from the beginning.`
         :`${dt.big}: the wells without results will be analysed.`);
   };
 
   const openLogPath=(path,title)=>{const l={path,title,lines:[]};setLog(l);loadLog(l);};
-  const pickTab=k=>{setRunId(null);setTab(k);history.pushState(null,"","#"+k);};
-  const TABS=[["dashboard","Dashboard"],["progress","Progress",folders.length],["add","Add recordings"],["reports","AI report",Object.keys(reports).length],["old","Master Sheet"],["settings","Settings"]];
+  const pickTab=(k,lane="standard")=>{setInitialLane(lane);setRunId(null);setTab(k);history.pushState({lane},"","#"+k);};
+  const TABS=[["dashboard","Dashboard"],["progress","Progress",folders.length],["add","Add recordings"],["reports","Reports",Object.keys(reports).length],["old","Master Sheet"],["settings","Settings"]];
   return (<FirstLookCtx.Provider value={firstLook}>
     <div className="wrap">
       <h1 className="sr">MEA Bench — analysis control</h1>
@@ -2103,9 +2198,10 @@ function App({user,onSignOut}){
           <button className="btn ink sm" onClick={()=>location.reload()}><Again s={13}/> Reload</button></div>}
       <header className="top rise" style={{"--i":0}}>
         <div>
-          <div className="brand">MEA Bench</div>
-          <div className="brand-sub">Ben-Shalom Lab, recordings in and reports out</div>
+          <div className="brand"><Grid s={25}/> MEA Bench</div>
+          <div className="brand-sub">Ben-Shalom Lab</div>
         </div>
+        {cfg.dry_run&&<span className="test-mode">Test mode · No analyses will run</span>}
         <div className="grow"/>
         <div className="ctrl">
           <span className="livechip">
@@ -2130,7 +2226,8 @@ function App({user,onSignOut}){
       <div className="tabline"/>
 
       {runId&&<RunDetail id={runId} onLog={openLogPath} onBack={()=>{location.hash=tab;}}/>}
-      {!runId&&tab==="dashboard"&&<Dashboard user={user} toast={toast} goSettings={()=>pickTab("settings")} goMaster={()=>pickTab("old")}/>}
+      {!runId&&tab==="dashboard"&&<Dashboard user={user} toast={toast} cfg={cfg} choose={lane=>pickTab("add",lane)}
+        goReports={()=>pickTab("reports")} goProgress={()=>pickTab("progress")} goSettings={()=>pickTab("settings")} goMaster={()=>pickTab("old")}/>}
       {!runId&&tab==="progress"&&<>
         <div className="tally rise" style={{"--i":1}}>
           {[["wait","Waiting"],["run","Analysing"],["done","Done"],["bad","Need attention"]].map(([k,l])=>(
@@ -2144,17 +2241,17 @@ function App({user,onSignOut}){
         </div>}
         <Progress folders={folders} reports={reports} wells={wells} openW={openW}
                   onWells={onWells} onLog={onLog} onAgain={onAgain} onHold={onHold} onResume={onResume}
-                  onPriority={onPriority} feed={feed} goAdd={()=>setTab("add")}
+                  onPriority={onPriority} feed={feed} goAdd={()=>pickTab("add")}
                   cfg={cfg} host={status?.host} limits={status?.limits}/>
       </>}
-      {!runId&&tab==="add"&&<AddRecordings projects={projects} cfg={cfg} toast={toast} ask={ask} onQueued={()=>{refresh(true);setTab("progress");}}/>}
+      {!runId&&tab==="add"&&<AddRecordings initialLane={initialLane} projects={projects} cfg={cfg} toast={toast} ask={ask} onQueued={()=>{refresh(true);pickTab("progress");}}/>}
       {!runId&&tab==="reports"&&<AiReport cfg={cfg} reports={reports} toast={toast}/>}
       {!runId&&tab==="old"&&<OldProjects user={user} toast={toast} goSettings={()=>setTab("settings")} reports={reports}
                                               host={status?.host}/>}
       {!runId&&tab==="settings"&&<Settings cfg={cfg} setCfg={setCfg} schema={schema} shared={active>0||inLine} onSave={save} busy={busy} toast={toast}
                                             ask={ask} user={user} projects={projects} watching={watching} onProjects={()=>refresh(true)}/>}
 
-      <div className="foot"><span>Orchestration-MEA</span><span>·</span><span>recordings are only ever read, never changed</span></div>
+      <div className="foot"><span>MEA Bench</span><span>·</span><span>recordings are only ever read, never changed</span></div>
 
       {log&&<LogDrawer log={log} live={logLive} onClose={()=>setLog(null)}/>}
       <Confirm ask={confirmAsk} onClose={closeAsk}/>
@@ -2174,8 +2271,8 @@ function Login({onIn}){
       onIn(r.user);}
     catch(x){setErr(x.message);}finally{setBusy(false);}};
   return (<div className="wrap"><div className="card rise login" style={{maxWidth:440,margin:"12vh auto"}}><div className="card-b">
-    <div className="brand">MEA Bench</div>
-    <div className="brand-sub" style={{marginBottom:20}}>Ben-Shalom Lab, recordings in and reports out</div>
+    <div className="brand"><Grid s={25}/> MEA Bench</div>
+    <div className="brand-sub" style={{marginBottom:20}}>Ben-Shalom Lab</div>
     <form onSubmit={go} noValidate>
       <label className="f"><span className="f-l">Your name</span>
         <input className="inp" name="name" autoComplete="name" value={name} onChange={e=>setName(e.target.value)} autoFocus/></label>

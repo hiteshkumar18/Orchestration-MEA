@@ -1184,6 +1184,10 @@ def _run_detail(run: dict, light: bool = False) -> dict:
         exp = expected_wells_cached(run["folder"], w.cfg.assay_subfolder or "Network")
         progress = estimate(parsed, (exp or {}).get("total") or 0, elapsed)
         progress["expected_known"] = exp is not None
+    if run.get("job") == JOB_NEXTFLOW and state.get("nf_units"):
+        units = list(state["nf_units"].values())
+        done = sum(u["status"] == "done" for u in units)
+        progress = {"done": done, "total": len(units), "fraction": done / len(units), "expected_known": True}
     out = {**run, "is_current": is_current, "elapsed_s": round(elapsed) if elapsed else elapsed,
            "live_detail": _live_detail(status, state.get("detail")),
            "last_output_age_s": round(time.time() - parsed["log_mtime"]) if parsed else None,
@@ -1193,6 +1197,9 @@ def _run_detail(run: dict, light: bool = False) -> dict:
         out["conversion_summary"] = (parsed or {}).get("conversion_summary")
         return out
     out["log_summary"] = parsed
+    if run.get("job") == JOB_NEXTFLOW:
+        out["outputs"] = run_outputs(run.get("output_dir"), run["folder"], JOB_NEXTFLOW, run.get("log"), [])
+        return out
     try:
         reports = api_reports()["reports"]
     except Exception:  # noqa: BLE001
@@ -1335,7 +1342,8 @@ def api_overview():
             d = _run_detail(hist.get(rid), light=True)
             (master_running if r.get("backfill") else running).append(d)
             age = d.get("last_output_age_s")
-            if age is not None and age > stall_s / 2:
+            # Nextflow sends heartbeats to each well’s log, not the date log.
+            if r.get("job") != JOB_NEXTFLOW and age is not None and age > stall_s / 2:
                 attention.append({"level": "warn", "kind": "quiet", "run_id": rid,
                                   "project": d["project"], "date": d["date"], "job": d["job"],
                                   "text": f"No new log output for {age // 60} min — may be stuck"
@@ -1800,7 +1808,9 @@ def _date_handoff(folder: str) -> None:
 @app.post("/api/queue/inspect")
 def api_queue_inspect(payload: QueuePayload):
     """What queueing these folders would do, before anything is started."""
-    return {"folders": get_watcher().inspect_folders(payload.folders)}
+    if payload.lane not in LANES:
+        raise HTTPException(400, "Choose MEA Orchestration, Nextflow or both pipelines.")
+    return {"folders": get_watcher().inspect_folders(payload.folders, lane=payload.lane)}
 
 
 @app.post("/api/queue")
@@ -1813,7 +1823,7 @@ def api_queue(payload: QueuePayload, request: Request):
         raise HTTPException(400, {"errors": errors})
 
     if payload.lane not in LANES:
-        raise HTTPException(400, "Choose the Bench's analysis, Nextflow or both.")
+        raise HTTPException(400, "Choose MEA Orchestration, Nextflow or both pipelines.")
     if JOB_NEXTFLOW in LANES[payload.lane]:
         problems = watcher.cfg.nextflow_problems()
         if problems:

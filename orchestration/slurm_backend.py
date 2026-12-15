@@ -299,7 +299,10 @@ def cleanup_script(*, token: str, scratch_root: str) -> str:
 # MEA Bench scratch clean-up. Written by MEA Bench; do not edit.
 set -u
 W={_q(scratch_root)}/{_q(token)}
-if [ -d "$W" ]; then rm -rf -- "$W" && echo "MEA-BENCH scratch deleted: $(hostname):$W"
+target=$(realpath -m -- "$W") || exit 1
+case "$target/" in /mnt/benshalom-nas/*|/mnt/ben-shalom_nas/*|//) exit 1 ;; esac
+[ ! -L "$W" ] || exit 1
+if [ -d "$W" ]; then [ -O "$W" ] && rm -rf -- "$W" && echo "MEA-BENCH scratch deleted: $(hostname):$W"
 else echo "MEA-BENCH nothing left at $(hostname):$W"; fi
 """
 

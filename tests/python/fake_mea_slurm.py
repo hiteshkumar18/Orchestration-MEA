@@ -16,6 +16,7 @@ variables:
   FAKE_SLURM_TIMELIMIT seconds a job may run; then it is stopped as Slurm stops
                        one at its time limit (TERM, KILL after KILLWAIT), TIMEOUT
 """
+import fcntl
 import json
 import os
 import signal
@@ -81,9 +82,14 @@ def submit(args):
         fail("Provide a batch script on stdin (maximum 1 MiB)")
     (D / "state").mkdir(parents=True, exist_ok=True)
     (D / "logs").mkdir(exist_ok=True)
-    counter = D / "counter"
-    j = int(counter.read_text()) + 1 if counter.exists() else 100
-    counter.write_text(str(j))
+    # Concurrent submissions from different pipelines need distinct IDs.
+    with (D / "submit.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        counter = D / "counter"
+        j = int(counter.read_text()) + 1 if counter.exists() else 100
+        tmp = D / "counter.tmp"
+        tmp.write_text(str(j))
+        tmp.replace(counter)
     token = uuid.uuid4().hex
     work = D / "jobs" / token
     work.mkdir(parents=True)
@@ -145,7 +151,6 @@ def run(j):
 def take_node(j, node):
     """Wait until no other job runs on `node` and none sent earlier waits for
     it, then mark this one running there. False when it was cancelled first."""
-    import fcntl
     while True:
         with open(D / "lock", "w") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)

@@ -383,6 +383,10 @@ function plainNote(job) {
       t: "Stopped by hand — press “Analyse again” to redo it.",
       k: "bad"
     };
+    if (/graphics card .*ran out of memory/i.test(e)) return {
+      t: "The graphics card ran out of memory. Open Details before retrying.",
+      k: "bad"
+    };
     if (/GPU is not usable/i.test(e)) return {
       t: "The graphics card was not available.",
       k: "bad"
@@ -973,11 +977,12 @@ function Line({
   const dt = prettyDate(f.date);
   const net = f.jobs.find(j => j.job === "network"),
     scan = f.jobs.find(j => j.job === "activity");
-  const note = net ? plainNote(net) : null;
+  const nf = f.jobs.find(j => j.job === "nextflow");
+  const note = nf ? plainNote(nf) : net ? plainNote(net) : null;
   const busy = st === "running";
   const waiting = f.jobs.filter(j => j.line_position);
   const prio = f.jobs.some(j => j.priority && ["dispatched", "queued", "running"].includes(j.status));
-  const sum = wells?.summary;
+  const sum = net && wells?.summary;
   const netDone = net && (net.status === "done" || net.status === "failed");
   const wc = netDone && wells?.wells && wells.notes ? wellCounts(wells, true) : null;
   const refined = wc && {
@@ -1009,11 +1014,11 @@ function Line({
     className: "note-l"
   }, sum.complete, " wells finished so far"), (refined || note) && React.createElement("span", {
     className: "note-l " + (refined || note).k
-  }, (refined || note).t)), startedBy(net || scan) && React.createElement("div", {
+  }, (refined || note).t)), startedBy(net || scan || nf) && React.createElement("div", {
     className: "hint-s who"
-  }, startedBy(net || scan), net && scan && scan.started_by && scan.started_by !== net.started_by ? ` · activity scan ${startedBy(scan)}` : ""), React.createElement("div", {
+  }, startedBy(net || scan || nf), net && scan && scan.started_by && scan.started_by !== net.started_by ? ` · activity scan ${startedBy(scan)}` : ""), React.createElement("div", {
     className: "lanes"
-  }, [["Network", net], ["Activity scan", scan]].filter(x => x[1]).map(([n, j]) => {
+  }, !nf && React.createElement("strong", null, "MEA Orchestration"), [["Network", net], ["Activity scan", scan], ["Nextflow", nf]].filter(x => x[1]).map(([n, j]) => {
     const x = jobInfo(j.status);
     return React.createElement("span", {
       className: "lane",
@@ -1027,14 +1032,14 @@ function Line({
     className: "flow"
   }, React.createElement("i", null))), React.createElement("div", {
     className: "acts"
-  }, report && React.createElement("a", {
+  }, report && !nf && React.createElement("a", {
     className: "btn ink sm",
     href: `/api/reports/view?path=${encodeURIComponent(report.path)}`,
     target: "_blank",
     rel: "noopener"
   }, React.createElement(Doc, {
     s: 14
-  }), " Report"), report && React.createElement(FirstLookLink, {
+  }), " Report"), report && !nf && React.createElement(FirstLookLink, {
     project: f.project
   }), net && React.createElement("button", {
     className: "btn sm",
@@ -1042,15 +1047,15 @@ function Line({
     onClick: () => onWells(f)
   }, React.createElement(Grid, {
     s: 14
-  }), " Wells"), (net?.log || scan?.log) && React.createElement("button", {
+  }), " Wells"), (net?.log || scan?.log || nf?.log) && React.createElement("button", {
     className: "btn sm",
     onClick: () => onLog(f)
   }, React.createElement(Lines, {
     s: 14
-  }), " Log"), (net?.run_id || scan?.run_id) && React.createElement("button", {
+  }), " Log"), (net?.run_id || scan?.run_id || nf?.run_id) && React.createElement("button", {
     className: "btn sm",
     title: "Steps, wells, outputs and settings of this run",
-    onClick: () => goRun(net?.run_id || scan?.run_id)
+    onClick: () => goRun(net?.run_id || scan?.run_id || nf?.run_id)
   }, React.createElement(Chev, {
     s: 14
   }), " Details"), f.jobs.some(j => HOLDABLE.includes(j.status)) && React.createElement("button", {
@@ -1071,7 +1076,8 @@ function Line({
     s: 11
   }), " Resume"), React.createElement("button", {
     className: "btn ghost sm",
-    title: "Analyse this date again",
+    disabled: busy || st === "dispatched",
+    title: "Analyse again with " + pipelineName(laneOf(f)),
     "aria-label": "Analyse again",
     onClick: () => onAgain(f)
   }, React.createElement(Again, {
@@ -1101,6 +1107,22 @@ function Computers({
   })));
   const net = running.filter(x => x.j.job === "network"),
     scans = running.filter(x => x.j.job === "activity");
+  running.filter(x => x.j.job === "nextflow").forEach(({
+    f,
+    j
+  }) => {
+    Object.entries(j.nf_units || {}).forEach(([unit, u]) => {
+      if (u.status === "running") net.push({
+        f,
+        j: {
+          ...j,
+          path: unit,
+          worker: u.node || u.sent_to,
+          started_at: u.started_at
+        }
+      });
+    });
+  });
   let cards;
   if (slurm) {
     const names = (cfg.slurm_nodes || []).map(n => n.node).filter(Boolean);
@@ -1171,13 +1193,15 @@ function Computers({
       f,
       j
     }) => {
-      const s = wells[f.folder]?.summary;
+      const s = j.job === "network" && wells[f.folder]?.summary;
       return React.createElement("div", {
         className: "mach-j",
         key: j.path
       }, React.createElement("div", {
         className: "mach-d"
       }, label(f)), React.createElement("div", {
+        className: "hint-s"
+      }, pipelineName(laneOf(f))), React.createElement("div", {
         className: "mach-p"
       }, prettyProject(f.project)), React.createElement("div", {
         className: "hint-s"
@@ -1217,6 +1241,11 @@ function Progress({
   host,
   limits
 }) {
+  folders = folders.flatMap(f => [false, true].map(nf => ({
+    ...f,
+    jobs: f.jobs.filter(j => j.job === "nextflow" === nf)
+  })).filter(row => row.jobs.length));
+  const dateCount = rows => new Set(rows.map(f => f.folder)).size;
   const now = folders.filter(f => folderState(f.jobs) === "running");
   const next = folders.filter(f => folderState(f.jobs) === "dispatched").sort((a, b) => placeInLine(a) - placeInLine(b));
   const byProj = {};
@@ -1231,7 +1260,7 @@ function Progress({
     className: "empty-t"
   }, "Nothing in the notebook yet"), React.createElement("div", {
     className: "empty-d"
-  }, "Choose recording dates to analyse and they will appear here, one line per date."), React.createElement("div", {
+  }, "Choose recording dates to analyse and they will appear here, one line per pipeline for each date."), React.createElement("div", {
     style: {
       marginTop: 18
     }
@@ -1243,12 +1272,12 @@ function Progress({
   }), " Add recordings"))));
   let i = 0;
   const row = f => React.createElement(Line, {
-    key: f.folder,
+    key: f.folder + laneOf(f),
     f: f,
     i: i++,
     report: reports[`${f.project}/${f.date}`],
     wells: wells[f.folder],
-    open: !!openW[f.folder],
+    open: laneOf(f) === "standard" && !!openW[f.folder],
     showProject: true,
     onWells: onWells,
     onLog: onLog,
@@ -1273,7 +1302,7 @@ function Progress({
     className: "sec-t"
   }, "Running now"), React.createElement("div", {
     className: "sec-d"
-  }, now.length ? `${now.length} date${now.length === 1 ? "" : "s"} being analysed, by whoever started ${now.length === 1 ? "it" : "them"}` : "Nothing is being analysed right now")), now.length > 0 && React.createElement("div", {
+  }, now.length ? `${dateCount(now)} date${dateCount(now) === 1 ? "" : "s"} being analysed` : "Nothing is being analysed right now")), now.length > 0 && React.createElement("div", {
     className: "ledger now"
   }, now.map(row))), next.length > 0 && React.createElement("div", {
     className: "sec"
@@ -1283,7 +1312,7 @@ function Progress({
     className: "sec-t"
   }, "Next in line"), React.createElement("div", {
     className: "sec-d"
-  }, next.length, " date", next.length === 1 ? "" : "s", " waiting, first in line at the top")), React.createElement("div", {
+  }, dateCount(next), " date", dateCount(next) === 1 ? "" : "s", " waiting, first in line at the top")), React.createElement("div", {
     className: "ledger"
   }, next.map(row))), Object.entries(byProj).map(([p, fs]) => React.createElement("div", {
     className: "sec",
@@ -1296,13 +1325,13 @@ function Progress({
     className: "proj-n"
   }, prettyProject(p)), React.createElement("span", {
     className: "proj-c"
-  }, fs.length, " date", fs.length === 1 ? "" : "s", " \xB7 ", fs.filter(f => folderState(f.jobs) === "done").length, " done")), fs.map(f => React.createElement(Line, {
-    key: f.folder,
+  }, fs.length, " run", fs.length === 1 ? "" : "s", " \xB7 ", fs.filter(f => folderState(f.jobs) === "done").length, " done")), fs.map(f => React.createElement(Line, {
+    key: f.folder + laneOf(f),
     f: f,
     i: i++,
     report: reports[`${p}/${f.date}`],
     wells: wells[f.folder],
-    open: !!openW[f.folder],
+    open: laneOf(f) === "standard" && !!openW[f.folder],
     onWells: onWells,
     onLog: onLog,
     onAgain: onAgain,
@@ -1330,12 +1359,19 @@ function Progress({
     className: "feed-m"
   }, l.message)))))));
 }
+const pipelineName = lane => ({
+  standard: "MEA Orchestration",
+  nextflow: "Nextflow",
+  both: "MEA Orchestration + Nextflow"
+})[lane];
+const laneOf = f => f.jobs[0]?.job === "nextflow" ? "nextflow" : "standard";
 function AddRecordings({
   projects,
   cfg,
   toast,
   ask,
-  onQueued
+  onQueued,
+  initialLane
 }) {
   const watched = (projects || []).filter(p => p.exists !== false);
   const first = (watched.find(p => !p.paused) || watched[0])?.path || "";
@@ -1345,17 +1381,20 @@ function AddRecordings({
   const [sel, setSel] = useState({});
   const [again, setAgain] = useState(false);
   const [prio, setPrio] = useState(false);
-  const [lane, setLane] = useState("standard");
+  const [lane, setLane] = useState(cfg.nextflow_enabled ? initialLane : "standard");
   const nfOn = !!cfg?.nextflow_enabled,
     nfBad = (cfg?.nextflow_problems || []).join(" ");
   const [busy, setBusy] = useState(false);
   const [browse, setBrowse] = useState(false);
   const [checking, setChecking] = useState(false);
   const [unchecked, setUnchecked] = useState(0);
+  const currentFolder = useRef(0);
   const load = useCallback(async path => {
+    const request = ++currentFolder.current;
     setEntries(null);
     setSel({});
     setUnchecked(0);
+    setAgain(false);
     try {
       const r = await api("/api/browse", {
         method: "POST",
@@ -1364,36 +1403,55 @@ function AddRecordings({
           budget: 20
         })
       });
+      if (request !== currentFolder.current) return;
       setDir(r.path);
       remember("mea-add-dir", r.path);
-      const runs = (r.entries || []).filter(x => x.is_run);
-      setEntries(runs);
+      setEntries((r.entries || []).filter(x => x.is_run));
       setUnchecked(r.unchecked || 0);
-      setInfo({});
-      if (runs.length) {
-        setChecking(true);
-        try {
-          const ins = await api("/api/queue/inspect", {
-            method: "POST",
-            body: JSON.stringify({
-              folders: runs.map(x => x.path)
-            })
-          });
-          const by = {};
-          (ins.folders || []).forEach(f => {
-            by[f.path] = f;
-          });
-          setInfo(by);
-        } finally {
-          setChecking(false);
-        }
-      }
     } catch (e) {
-      setEntries([]);
-      setChecking(false);
-      toast("Could not read that folder", e.message, "error");
+      if (request === currentFolder.current) {
+        setEntries([]);
+        toast("Could not read that folder", e.message, "error");
+      }
     }
   }, [toast]);
+  useEffect(() => {
+    setInfo({});
+    setAgain(false);
+    if (!entries?.length) {
+      setChecking(false);
+      return;
+    }
+    let cancelled = false;
+    setChecking(true);
+    api("/api/queue/inspect", {
+      method: "POST",
+      body: JSON.stringify({
+        folders: entries.map(x => x.path),
+        lane
+      })
+    }).then(ins => {
+      if (cancelled) return;
+      const rows = ins.folders || [];
+      setInfo(Object.fromEntries(rows.map(f => [f.path, f])));
+      setSel(prev => {
+        const next = {
+          ...prev
+        };
+        rows.forEach(f => {
+          if (!f.jobs?.length) delete next[f.path];
+        });
+        return next;
+      });
+    }).catch(e => {
+      if (!cancelled) toast("Could not check earlier results", e.message, "error");
+    }).finally(() => {
+      if (!cancelled) setChecking(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [entries, lane, toast]);
   const started = useRef(false);
   useEffect(() => {
     const at = recall("mea-add-dir") || first;
@@ -1412,16 +1470,19 @@ function AddRecordings({
   const byWhom = p => [...new Set((info[p]?.jobs || []).filter(x => x.analysed && x.previous.by).map(x => x.previous.by))].join(", ");
   const prevLines = p => (info[p]?.jobs || []).filter(x => x.analysed).map(x => {
     const v = x.previous;
-    return `${x.label}: analysed${v.by ? ` by ${v.by}` : ""}${v.finished ? ` on ${whenStarted(v.finished)}` : ""}. Results: ${v.output}`;
+    return `${x.job ? jobName(x.job) : x.label}: analysed${v.by ? ` by ${v.by}` : ""}${v.finished ? ` on ${whenStarted(v.finished)}` : ""}. Results: ${v.output}`;
   });
   const chosen = Object.keys(sel).filter(k => sel[k]);
   const chosenDone = chosen.filter(done).length;
-  const fresh = (entries || []).filter(x => !done(x.path) && x.finished !== false);
+  const eligible = p => !info[p] || info[p].jobs?.length > 0;
+  const fresh = (entries || []).filter(x => eligible(x.path) && !done(x.path) && x.finished !== false);
+  const unavailable = lane !== "standard" && (!nfOn || !!nfBad);
   const go = async () => {
+    if (unavailable || checking || busy) return;
     if (chosenDone && again && !(await ask({
       title: "Analyse again?",
       ok: "Analyse again",
-      body: `${chosenDone} of these dates were already analysed. Their results will be computed again and replaced.\n\n` + chosen.filter(done).map(p => `${prettyDate(p.split("/").pop()).big} ${prettyDate(p.split("/").pop()).year}\n` + prevLines(p).map(l => "  • " + l).join("\n")).join("\n\n")
+      body: `${chosenDone} of these dates were already analysed. ${lane === "nextflow" ? "Nextflow keeps finished wells." : "This can replace MEA Orchestration results."}\n\n` + chosen.filter(done).map(p => `${prettyDate(p.split("/").pop()).big} ${prettyDate(p.split("/").pop()).year}\n` + prevLines(p).map(l => "  • " + l).join("\n")).join("\n\n")
     }))) return;
     setBusy(true);
     try {
@@ -1431,12 +1492,14 @@ function AddRecordings({
           folders: chosen,
           rerun: again,
           priority: prio,
-          lane: nfOn ? lane : "standard"
+          lane
         })
       });
       const n = new Set(r.queued.map(q => q.path)).size;
-      const sk = (r.skipped || []).filter(x => x.job);
-      toast(`${n} date${n === 1 ? "" : "s"} added` + (prio ? " as priority" : "") + (nfOn && lane !== "standard" ? lane === "both" ? ", with Nextflow too" : " for Nextflow" : ""), (prio ? "They go ahead of every regular date still waiting. " : "They will be analysed in order. ") + "Follow them under Progress." + (sk.length ? `\n\nNot added:\n` + sk.map(x => `${x.path.split("/").pop()}: ${x.reason}`).join("\n") : ""));
+      const sk = r.skipped || [];
+      const nf = r.queued.some(q => q.job === "nextflow"),
+        own = r.queued.some(q => q.job !== "nextflow");
+      toast(`${n} date${n === 1 ? "" : "s"} added` + (prio ? " as priority" : "") + " for " + pipelineName(nf ? own ? "both" : "nextflow" : "standard"), (prio ? "They go ahead of every regular date still waiting. " : "They will be analysed in order. ") + "Follow them under Progress." + (sk.length ? `\n\nNot added:\n` + sk.map(x => `${x.path.split("/").pop()} ${x.job ? jobName(x.job) : ""} — ${x.reason}`).join("\n") : ""));
       setSel({});
       setPrio(false);
       onQueued();
@@ -1454,7 +1517,32 @@ function AddRecordings({
     className: "sec-t"
   }, "Add recordings"), React.createElement("div", {
     className: "sec-d"
-  }, "Tick the recording dates you want analysed, then press the button at the bottom.")), React.createElement("div", {
+  }, "Choose a project and tick the recording dates you want to analyse.")), React.createElement("div", {
+    className: "pipeline-choice"
+  }, nfOn ? React.createElement("label", {
+    title: nfBad || "Choose how to analyse the selected dates"
+  }, "Pipeline", React.createElement("select", {
+    className: "sel",
+    "aria-label": "Pipeline",
+    value: lane,
+    disabled: busy,
+    onChange: e => {
+      setLane(e.target.value);
+      setAgain(false);
+    }
+  }, React.createElement("option", {
+    value: "standard"
+  }, "MEA Orchestration"), React.createElement("option", {
+    value: "nextflow",
+    disabled: !!nfBad
+  }, "Nextflow"), React.createElement("option", {
+    value: "both",
+    disabled: !!nfBad
+  }, "Both pipelines"))) : React.createElement("b", null, "MEA Orchestration"), React.createElement("span", {
+    className: "hint"
+  }, lane === "standard" ? "Network analysis and activity scans follow the lab settings." : lane === "nextflow" ? "Sort spikes in Network recordings with KiloSort. Allow several hours per well." : "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."), nfOn && nfBad && React.createElement("span", {
+    role: "status"
+  }, "Nextflow is unavailable. ", nfBad)), React.createElement("div", {
     className: "card",
     style: {
       marginBottom: 18
@@ -1471,7 +1559,7 @@ function AddRecordings({
     s: 18
   }), React.createElement("div", {
     style: {
-      flex: 1,
+      flex: "1 1 220px",
       minWidth: 0
     }
   }, React.createElement("div", {
@@ -1485,7 +1573,7 @@ function AddRecordings({
     className: "sel",
     "aria-label": "Watched project",
     style: {
-      maxWidth: 280
+      maxWidth: "min(280px,100%)"
     },
     value: watched.some(p => p.path === dir) ? dir : "",
     onChange: e => e.target.value && load(e.target.value)
@@ -1508,7 +1596,11 @@ function AddRecordings({
     initial: dir,
     onClose: () => setBrowse(false),
     onPick: p => load(p)
-  })))), entries === null ? React.createElement("div", {
+  })))), entries === null && !dir ? React.createElement("div", {
+    className: "empty"
+  }, React.createElement("div", {
+    className: "empty-t"
+  }, "Choose a project to see its recording dates.")) : entries === null ? React.createElement("div", {
     className: "tiles"
   }, [0, 1, 2, 3, 4, 5].map(k => React.createElement("div", {
     key: k,
@@ -1555,7 +1647,7 @@ function AddRecordings({
       on = !!sel[x.path],
       dn = done(x.path),
       fl = busyBy(x.path)?.in_flight;
-    const jobs = (info[x.path]?.jobs || []).map(j => j.label).join(" + ");
+    const jobs = (info[x.path]?.jobs || []).map(j => j.job ? jobName(j.job) : j.label).join(" + ");
     const who = dn ? byWhom(x.path) : "";
     return React.createElement("label", {
       key: x.path,
@@ -1568,6 +1660,7 @@ function AddRecordings({
     }, React.createElement("input", {
       type: "checkbox",
       checked: on,
+      disabled: !eligible(x.path),
       onChange: () => setSel(v => ({
         ...v,
         [x.path]: !v[x.path]
@@ -1586,7 +1679,7 @@ function AddRecordings({
       className: "t-code"
     }, dt.year, " \xB7 ", x.name), React.createElement("div", {
       className: "t-what"
-    }, jobs || info[x.path]?.note || " "), fl && fl.by && React.createElement("div", {
+    }, jobs || (lane === "nextflow" && info[x.path] ? "No Network recording" : info[x.path]?.note) || " "), fl && fl.by && React.createElement("div", {
       className: "t-who"
     }, "started by ", fl.by), !fl && who && React.createElement("div", {
       className: "t-who"
@@ -1630,23 +1723,7 @@ function AddRecordings({
     type: "checkbox",
     checked: again,
     onChange: e => setAgain(e.target.checked)
-  }), "Run ", chosenDone === 1 ? "it" : "them", " again anyway (otherwise ", chosenDone === 1 ? "it is" : "they are", " skipped)"))), nfOn && React.createElement("label", {
-    className: "prio-pick",
-    title: nfBad || "The Bench’s own analysis, Varda’s Nextflow pipeline on the Network recordings, or both. Nextflow results go to their own folder."
-  }, "Pipeline ", React.createElement("select", {
-    className: "sel",
-    "aria-label": "Pipeline",
-    value: lane,
-    onChange: e => setLane(e.target.value)
-  }, React.createElement("option", {
-    value: "standard"
-  }, "MEA Bench"), React.createElement("option", {
-    value: "nextflow",
-    disabled: !!nfBad
-  }, "Nextflow (Varda)"), React.createElement("option", {
-    value: "both",
-    disabled: !!nfBad
-  }, "Both"))), React.createElement("label", {
+  }), lane === "nextflow" ? "Check for missing wells again. Finished wells are kept." : "Run MEA Orchestration again for completed dates"))), React.createElement("b", null, pipelineName(lane)), React.createElement("label", {
     className: "prio-pick",
     title: "Priority dates are analysed before every regular date still waiting. Nothing already running is stopped."
   }, React.createElement("input", {
@@ -1655,7 +1732,7 @@ function AddRecordings({
     onChange: e => setPrio(e.target.checked)
   }), " Priority \u2014 before the dates already waiting"), React.createElement("button", {
     className: "btn lite",
-    disabled: busy,
+    disabled: busy || checking || unavailable || chosen.some(p => !eligible(p)),
     onClick: go
   }, busy ? React.createElement("span", {
     className: "spin"
@@ -1832,7 +1909,7 @@ function AiReport({
     className: "sec-t"
   }, "Finished reports"), React.createElement("div", {
     className: "sec-d"
-  }, "One report per recording date. It opens in a new tab.")), list.length === 0 ? React.createElement("div", {
+  }, "MEA Orchestration reports open in a new tab. Find Nextflow results under Progress \u2192 Details.")), list.length === 0 ? React.createElement("div", {
     className: "card"
   }, React.createElement("div", {
     className: "empty"
@@ -2599,8 +2676,8 @@ function ClusterSettings({
     id: "nf",
     checked: !!cfg.nextflow_enabled,
     onChange: v => setT("nextflow_enabled", v),
-    label: "Offer Varda\u2019s Nextflow pipeline for dates added by hand",
-    hint: "A second lane: Varda’s MEA-ephys pipeline (Maxwell conversion, Kilosort4 and every later stage) on the cluster, " + "with a whole computer and its graphics card booked for the date. Never for watched projects or old projects. " + "Its results go to their own folder, next to the Bench’s."
+    label: "Offer Nextflow for dates added by hand",
+    hint: "Nextflow uses KiloSort on labtower1 and labtower2 for Network recordings. Watched projects and the Master Sheet always use MEA Orchestration."
   }), cfg.nextflow_enabled && React.createElement("div", {
     className: "row2",
     style: {
@@ -2618,7 +2695,7 @@ function ClusterSettings({
     onChange: e => setT("nextflow_output_dir", e.target.value)
   }), React.createElement("span", {
     className: "hint-s"
-  }, "Each date in <project>/<date>: every well\u2019s final bundle and Nextflow\u2019s own reports.")), num("nextflow_max_jobs", "Nextflow dates on the cluster at once", "Each holds a computer and its graphics card for hours.", 1, 3)), cfg.nextflow_enabled && (cfg.nextflow_problems || []).length > 0 && React.createElement("div", {
+  }, "Each date in <project>/<date>: every well\u2019s final bundle and Nextflow\u2019s own reports.")), num("nextflow_max_jobs", "Nextflow wells on the cluster at once", "Each holds a computer and its graphics card for hours, one well per computer: labtower1 and labtower2.", 1, 2)), cfg.nextflow_enabled && (cfg.nextflow_problems || []).length > 0 && React.createElement("div", {
     style: {
       marginTop: 10
     }
@@ -2845,7 +2922,7 @@ function Settings({
   }, React.createElement("label", {
     className: "f-l",
     htmlFor: "out"
-  }, "Results go to"), React.createElement("div", {
+  }, "MEA Orchestration results folder"), React.createElement("div", {
     className: "f-row"
   }, React.createElement("input", {
     id: "out",
@@ -2874,7 +2951,7 @@ function Settings({
     className: "sec-h"
   }, React.createElement("div", {
     className: "sec-t"
-  }, "What to analyse")), React.createElement("div", {
+  }, "MEA Orchestration \xB7 What to analyse")), React.createElement("div", {
     className: "card"
   }, React.createElement("div", {
     className: "card-b"
@@ -3142,7 +3219,7 @@ function Settings({
     style: {
       marginBottom: 4
     }
-  }, c.job_label, preview.example_run ? ` · for ${preview.example_run}` : ""), React.createElement(Code, {
+  }, "MEA Orchestration \xB7 ", c.job_label, preview.example_run ? ` · for ${preview.example_run}` : ""), React.createElement(Code, {
     text: c.command
   })))))), React.createElement("div", {
     className: "sticky",
@@ -3200,7 +3277,7 @@ const RUN_SAY = {
   detected: ["Found (test mode)", "wait"]
 };
 const runSay = st => RUN_SAY[st] || [st || "—", "wait"];
-const jobName = j => j === "activity" ? "Activity scan" : j === "nextflow" ? "Nextflow (Varda's pipeline)" : "Network analysis";
+const jobName = j => j === "nextflow" ? "Nextflow" : "MEA Orchestration · " + (j === "activity" ? "Activity scan" : "Network analysis");
 const HEARTBEAT = /^running .+ · last log output .+ ago$/;
 const goRun = id => {
   if (id) location.hash = "run/" + id;
@@ -3380,17 +3457,17 @@ function RunCard({
     className: "hint-s"
   }, prettyProject(r.project), " \xB7 ", jobName(r.job)), r.started_by && React.createElement("div", {
     className: "hint-s"
-  }, startedBy(r)), r.job === "network" && React.createElement(React.Fragment, null, React.createElement("div", {
+  }, startedBy(r)), (r.job === "network" || r.job === "nextflow" && p.total > 0) && React.createElement(React.Fragment, null, React.createElement("div", {
     className: "bar"
   }, React.createElement("i", {
     style: {
-      width: `${p.fraction ? Math.round(100 * p.fraction) : 3}%`
+      width: `${p.fraction != null ? Math.round(100 * p.fraction) : 0}%`
     }
   })), React.createElement("div", {
     className: "rc-meta"
   }, p.total ? React.createElement("b", null, p.done, " of ", p.total, " wells") : React.createElement("b", null, p.done || 0, " wells finished"), p.seconds_left != null && React.createElement("span", null, " \xB7 about ", dur(p.seconds_left), " left"))), React.createElement("div", {
     className: "hint-s"
-  }, "Running for ", dur(r.elapsed_s), r.last_output_age_s != null && ` · last activity ${dur(r.last_output_age_s)} ago`), r.conversion_summary && React.createElement("div", {
+  }, r.elapsed_s != null ? "Running for " + dur(r.elapsed_s) : "In progress", r.last_output_age_s != null && r.job !== "nextflow" && " · last activity " + dur(r.last_output_age_s) + " ago"), r.conversion_summary && React.createElement("div", {
     className: "hint-s"
   }, "NWB: ", r.conversion_summary.converted, " converted, ", r.conversion_summary.reused, " reused"));
 }
@@ -3453,11 +3530,10 @@ function HistoryTable({
     "aria-label": "Analysis"
   }, React.createElement("option", {
     value: ""
-  }, "Both analyses"), React.createElement("option", {
-    value: "network"
-  }, "Network analysis"), React.createElement("option", {
-    value: "activity"
-  }, "Activity scan")), React.createElement("select", {
+  }, "All analyses"), ["network", "activity", "nextflow"].map(j => React.createElement("option", {
+    key: j,
+    value: j
+  }, jobName(j)))), React.createElement("select", {
     className: "sel",
     value: f.status,
     onChange: e => setF({
@@ -3854,7 +3930,7 @@ function OldProjects({
     className: "slots"
   }, React.createElement("span", {
     className: "dot " + line[0]
-  }), line[1], React.createElement("span", {
+  }), "MEA Orchestration \xB7 ", line[1], React.createElement("span", {
     style: {
       marginLeft: "auto",
       display: "flex",
@@ -4188,7 +4264,7 @@ function MasterSheetBrief({
     className: "sec-t"
   }, "Master Sheet"), React.createElement("div", {
     className: "sec-d"
-  }, "Old projects from the lab's master sheet, analysed when nobody needs the bench"), React.createElement("button", {
+  }, "Old projects from the lab's master sheet run with MEA Orchestration when the bench is free"), React.createElement("button", {
     className: "btn sm",
     style: {
       marginLeft: "auto"
@@ -4254,8 +4330,89 @@ function MasterSheetBrief({
     }, "Paused") : null));
   }))))))));
 }
+function SignalArt({
+  sorted
+}) {
+  return React.createElement("svg", {
+    className: "signal-art",
+    "aria-hidden": "true",
+    viewBox: "0 0 180 120"
+  }, sorted ? Array.from({
+    length: 9
+  }, (_, i) => React.createElement("path", {
+    key: i,
+    stroke: "currentColor",
+    fill: "none",
+    strokeWidth: "1.6",
+    opacity: .26 + .08 * i,
+    transform: "translate(0 " + (i * 4 - 16) + ")",
+    d: "M0 55 Q22 53 37 55 T64 48 C71 42 76 " + (116 - i * 2) + " 83 95 S90 " + (1 + i * 2) + " 101 22 S107 70 124 61 Q133 52 140 55 T180 55"
+  })) : Array.from({
+    length: 12 * 8
+  }, (_, i) => {
+    const x = i % 12,
+      y = Math.floor(i / 12),
+      v = Math.exp(-((x - 6) ** 2 + (y - 3) ** 2) / 10) * (.68 + .3 * Math.sin(i * 14));
+    return React.createElement("circle", {
+      key: i,
+      cx: 8 + x * 15,
+      cy: 7 + y * 15,
+      r: 2 + v * 5,
+      fill: "currentColor",
+      opacity: .18 + v
+    });
+  }));
+}
+function PipelineStart({
+  cfg,
+  choose,
+  goReports
+}) {
+  const on = cfg.nextflow_enabled,
+    problem = (cfg.nextflow_problems || []).join(" ");
+  const standard = cfg.run_network && cfg.run_activity ? "Network activity and whole-chip activity maps." : cfg.run_network ? "Network activity for each recorded well." : cfg.run_activity ? "Whole-chip activity maps." : "Choose analyses in Settings.";
+  return React.createElement("section", {
+    className: "start",
+    "aria-labelledby": "start-title"
+  }, React.createElement("div", {
+    className: "start-head"
+  }, React.createElement("div", null, React.createElement("h2", {
+    id: "start-title"
+  }, "Analyse recordings"), React.createElement("p", null, on ? "Choose a pipeline, then pick your recording dates." : "Pick your recording dates to get started.")), React.createElement("button", {
+    className: "btn",
+    onClick: goReports
+  }, React.createElement(Doc, null), " View reports")), React.createElement("div", {
+    className: "choices"
+  }, React.createElement("button", {
+    className: "pipe",
+    onClick: () => choose("standard")
+  }, React.createElement(SignalArt, null), React.createElement("span", {
+    className: "pipe-tag"
+  }, "Default"), React.createElement("strong", null, "MEA Orchestration"), React.createElement("span", null, standard), React.createElement("span", {
+    className: "choose"
+  }, "Choose dates ", React.createElement(Chev, null))), on && React.createElement("button", {
+    className: "pipe nf",
+    disabled: !!problem,
+    onClick: () => choose("nextflow")
+  }, React.createElement(SignalArt, {
+    sorted: true
+  }), React.createElement("span", {
+    className: "pipe-tag"
+  }, "KiloSort"), React.createElement("strong", null, "Nextflow"), React.createElement("span", null, "Sort spikes in Network recordings with KiloSort. Allow several hours per well."), React.createElement("span", {
+    className: "choose"
+  }, problem ? "Unavailable" : React.createElement(React.Fragment, null, "Choose dates ", React.createElement(Chev, null))))), on && (problem ? React.createElement("p", {
+    role: "status"
+  }, "Nextflow is unavailable. ", problem) : React.createElement("button", {
+    className: "btn ghost both",
+    onClick: () => choose("both")
+  }, "Use both pipelines ", React.createElement(Chev, null))));
+}
 function Dashboard({
   user,
+  cfg,
+  choose,
+  goReports,
+  goProgress,
   goSettings,
   goMaster,
   toast
@@ -4304,33 +4461,29 @@ function Dashboard({
     on = projs.filter(p => !p.paused);
   return React.createElement("div", {
     className: "rise"
-  }, React.createElement("div", {
-    className: "slots"
-  }, React.createElement("span", {
-    className: "dot " + (ov.watching && on.length ? "ok" : "wait")
-  }), ov.watching && on.length ? `Watching ${on.length} project${on.length === 1 ? "" : "s"} for new recordings` : "Not watching for new recordings", React.createElement("span", {
-    className: "hint-s"
-  }, "\xB7 Network analyses ", ov.executor === "slurm" ? "on the lab cluster" : "running", " ", act.network || 0, " of ", lim.network || 1, " \xB7 Activity scans ", act.activity || 0, " of ", lim.activity || 1)), React.createElement("div", {
+  }, React.createElement(PipelineStart, {
+    cfg: cfg,
+    choose: choose,
+    goReports: goReports
+  }), React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
     className: "sec-h"
   }, React.createElement("div", {
     className: "sec-t"
-  }, "Watched projects"), React.createElement("div", {
+  }, "Running now"), React.createElement("div", {
     className: "sec-d"
-  }, projs.length ? "New dates in these folders are analysed automatically, one at a time, first come first served" : "None yet"), React.createElement("button", {
+  }, ov.running.length ? "People's dates. Click a run for its wells, steps and log" : "No one's date is being analysed at the moment"), React.createElement("button", {
     className: "btn sm",
     style: {
       marginLeft: "auto"
     },
-    onClick: goSettings
-  }, projs.length ? "Add or change" : "Add a project")), projs.length > 0 && React.createElement("div", {
-    className: "ledger"
-  }, projs.map(p => React.createElement(ProjectRow, {
-    key: p.path,
-    p: p,
-    watching: !!ov.watching,
-    user: user
+    onClick: goProgress
+  }, "View progress ", React.createElement(Chev, null))), ov.running.length > 0 && React.createElement("div", {
+    className: "runcards"
+  }, ov.running.map(r => React.createElement(RunCard, {
+    key: r.id,
+    r: r
   })))), React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
@@ -4385,32 +4538,38 @@ function Dashboard({
   }), " Dismiss"), a.run_id && React.createElement(Chev, {
     s: 15
   }))))), React.createElement("div", {
+    className: "slots"
+  }, React.createElement("span", {
+    className: "dot " + (ov.watching && on.length ? "ok" : "wait")
+  }), ov.watching && on.length ? `Watching ${on.length} project${on.length === 1 ? "" : "s"} for new recordings` : "Not watching for new recordings", React.createElement("span", {
+    className: "hint-s"
+  }, "\xB7 MEA Orchestration \xB7 Network analyses ", ov.executor === "slurm" ? "on the lab cluster" : "running", " ", act.network || 0, " of ", lim.network || 1, " \xB7 Activity scans ", act.activity || 0, " of ", lim.activity || 1), cfg.nextflow_enabled && React.createElement("span", {
+    className: "hint-s"
+  }, "\xB7 Nextflow \xB7 ", act.nextflow || 0, " of 1 date")), React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
     className: "sec-h"
   }, React.createElement("div", {
     className: "sec-t"
-  }, "Running now"), React.createElement("div", {
+  }, "Watched projects"), React.createElement("div", {
     className: "sec-d"
-  }, ov.running.length ? "People's dates. Click a run for its wells, steps and log" : "No one's date is being analysed at the moment")), ov.running.length > 0 && React.createElement("div", {
-    className: "runcards"
-  }, ov.running.map(r => React.createElement(RunCard, {
-    key: r.id,
-    r: r
+  }, projs.length ? "MEA Orchestration analyses new recordings while watching is on." : "None yet"), React.createElement("button", {
+    className: "btn sm",
+    style: {
+      marginLeft: "auto"
+    },
+    onClick: goSettings
+  }, projs.length ? "Add or change" : "Add a project")), projs.length > 0 && React.createElement("div", {
+    className: "ledger"
+  }, projs.map(p => React.createElement(ProjectRow, {
+    key: p.path,
+    p: p,
+    watching: !!ov.watching,
+    user: user
   })))), React.createElement(MasterSheetBrief, {
     m: ov.master,
     goMaster: goMaster
   }), React.createElement("div", {
-    className: "sec"
-  }, React.createElement("div", {
-    className: "sec-h"
-  }, React.createElement("div", {
-    className: "sec-t"
-  }, "The computer"), React.createElement("div", {
-    className: "sec-d"
-  }, "Updates every few seconds")), React.createElement(SysHealth, {
-    sys: sys
-  })), React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
     className: "sec-h"
@@ -4423,6 +4582,16 @@ function Dashboard({
   }, React.createElement("div", {
     className: "card-b"
   }, React.createElement(HistoryTable, null)))), React.createElement("div", {
+    className: "sec"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "The computer"), React.createElement("div", {
+    className: "sec-d"
+  }, "Updates every few seconds")), React.createElement(SysHealth, {
+    sys: sys
+  })), React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
     className: "sec-h"
@@ -4568,7 +4737,7 @@ function RunDetail({
     href: `/api/reports/view?path=${encodeURIComponent(report.path)}`
   }, React.createElement(Doc, {
     s: 14
-  }), " Report"), React.createElement(FirstLookLink, {
+  }), " Report"), d.job !== "nextflow" && React.createElement(FirstLookLink, {
     project: d.project
   }), d.log && React.createElement("button", {
     className: "btn sm",
@@ -4612,7 +4781,7 @@ function RunDetail({
     className: "tal-k"
   }, "Wells"), React.createElement("div", {
     className: "rd-v"
-  }, d.job === "network" ? `${(ls.counts || {}).complete || 0} finished${(ls.counts || {}).earlier ? ` · ${ls.counts.earlier} analysed earlier` : ""}${(ls.counts || {}).empty ? ` · ${ls.counts.empty} empty` : ""}${probs.length ? ` · ${probs.length} problem${probs.length === 1 ? "" : "s"}` : ""}` : (ls.summary || {}).wells ?? "—"))), d.error && React.createElement("div", {
+  }, d.job === "nextflow" ? p.total ? p.done + " of " + p.total + " finished" : "—" : d.job === "network" ? `${(ls.counts || {}).complete || 0} finished${(ls.counts || {}).earlier ? ` · ${ls.counts.earlier} analysed earlier` : ""}${(ls.counts || {}).empty ? ` · ${ls.counts.empty} empty` : ""}${probs.length ? ` · ${probs.length} problem${probs.length === 1 ? "" : "s"}` : ""}` : (ls.summary || {}).wells ?? "—"))), d.error && React.createElement("div", {
     style: {
       marginBottom: 18
     }
@@ -4644,7 +4813,7 @@ function RunDetail({
     }
   }, React.createElement("i", {
     style: {
-      width: `${p.fraction ? Math.round(100 * p.fraction) : 3}%`
+      width: `${p.fraction != null ? Math.round(100 * p.fraction) : 0}%`
     }
   })), React.createElement("div", {
     style: {
@@ -4773,7 +4942,7 @@ function RunDetail({
     className: "sec-h"
   }, React.createElement("div", {
     className: "sec-t"
-  }, "What it produced")), React.createElement("div", {
+  }, d.job === "nextflow" ? "Where to find results and logs" : "What it produced")), React.createElement("div", {
     className: "card"
   }, React.createElement("div", {
     className: "card-b"
@@ -4820,7 +4989,11 @@ function RunDetail({
     className: "card"
   }, React.createElement("div", {
     className: "card-b"
-  }, Object.keys(st).length === 0 ? React.createElement("div", {
+  }, d.job === "nextflow" ? React.createElement("dl", {
+    className: "kv"
+  }, React.createElement("dt", null, "Pipeline"), React.createElement("dd", null, "Nextflow"), React.createElement("dt", null, "Spike sorting"), React.createElement("dd", null, "KiloSort 4", st.nextflow_ks4_batch_size ? " · batch size " + st.nextflow_ks4_batch_size : ""), React.createElement("dt", null, "Results"), React.createElement("dd", {
+    className: "mono"
+  }, d.output_dir || "See the log")) : Object.keys(st).length === 0 ? React.createElement("div", {
     className: "hint"
   }, "Not recorded for this run (it happened before history was kept).") : React.createElement("dl", {
     className: "kv"
@@ -4828,7 +5001,7 @@ function RunDetail({
     className: "mono"
   }, st.watch_dir), React.createElement("dt", null, "Results to"), React.createElement("dd", {
     className: "mono"
-  }, st.output_dir)), d.command && React.createElement("details", {
+  }, st.output_dir)), d.job !== "nextflow" && d.command && React.createElement("details", {
     className: "adv"
   }, React.createElement("summary", null, React.createElement("span", {
     className: "chev"
@@ -4857,6 +5030,7 @@ function App({
       return "dashboard";
     }
   });
+  const [initialLane, setInitialLane] = useState("standard");
   const [runId, setRunId] = useState(() => location.hash.startsWith("#run/") ? location.hash.slice(5) : null);
   const [reports, setReports] = useState({});
   const [firstLook, setFirstLook] = useState({});
@@ -4905,7 +5079,10 @@ function App({
         return;
       }
       setRunId(null);
-      if (VIEWS.includes(t)) setTab(t);
+      if (VIEWS.includes(t)) {
+        setInitialLane(history.state?.lane || "standard");
+        setTab(t);
+      }
     };
     addEventListener("hashchange", h);
     addEventListener("popstate", h);
@@ -5083,7 +5260,7 @@ function App({
     }
   }));
   const runs = status?.runs || [];
-  const active = (status?.active_jobs?.network || 0) + (status?.active_jobs?.activity || 0);
+  const active = (status?.active_jobs?.network || 0) + (status?.active_jobs?.activity || 0) + (status?.active_jobs?.nextflow || 0);
   const watching = !!status?.running;
   const projects = status?.projects || cfg.watch_dirs || [];
   const watchingN = projects.filter(p => !p.paused).length;
@@ -5199,7 +5376,7 @@ function App({
       running = f.jobs.some(j => j.status === "running");
     const paths = f.jobs.filter(j => HOLDABLE.includes(j.status)).map(j => j.path);
     if (!(await ask({
-      title: `Put ${dt.big} on hold?`,
+      title: `Put ${dt.big} on hold? · ${pipelineName(laneOf(f))}`,
       danger: running,
       ok: running ? "Stop and hold" : "Put on hold",
       body: running ? "Its analysis is running and will be stopped now. Wells that already finished keep their results, " + "so resuming it later repeats only the well that was in progress." : "It will be taken off the queue and kept for later. Nothing is deleted. Press Resume on it when you want it analysed."
@@ -5227,7 +5404,8 @@ function App({
     run_(() => api("/api/queue", {
       method: "POST",
       body: JSON.stringify({
-        folders: [f.folder]
+        folders: [f.folder],
+        lane: laneOf(f)
       })
     }), "Resumed", `${dt.big} is back in the queue.`);
   };
@@ -5278,7 +5456,7 @@ function App({
     const dt = prettyDate(f.date);
     const l = {
       path: j.log,
-      title: `${dt.big} ${dt.year} · ${j.job_label || j.job}`,
+      title: `${dt.big} ${dt.year} · ${jobName(j.job)}`,
       lines: []
     };
     setLog(l);
@@ -5286,8 +5464,23 @@ function App({
   };
   const onAgain = async f => {
     const dt = prettyDate(f.date);
+    if (laneOf(f) === "nextflow") {
+      if (await ask({
+        title: "Finish this date with Nextflow?",
+        ok: "Finish the rest",
+        body: "Nextflow keeps finished wells and runs only the ones without complete results."
+      })) run_(() => api("/api/queue", {
+        method: "POST",
+        body: JSON.stringify({
+          folders: [f.folder],
+          lane: "nextflow",
+          rerun: true
+        })
+      }), "Added again", "Nextflow will check for missing wells.");
+      return;
+    }
     const choice = await ask({
-      title: `Analyse ${dt.big} again?`,
+      title: `Analyse ${dt.big} again with MEA Orchestration?`,
       ok: "Finish the rest",
       alt: "Redo every well",
       body: "Finish the rest: wells that already have results keep them, and only the others are analysed. " + "Use this after a date was stopped or had problems.\n\n" + "Redo every well: every well is analysed again from the beginning and its results are replaced. " + "Use this after changing the settings. It takes as long as the first time."
@@ -5305,6 +5498,7 @@ function App({
         method: "POST",
         body: JSON.stringify({
           folders: [f.folder],
+          lane: "standard",
           rerun: true,
           redo
         })
@@ -5320,12 +5514,15 @@ function App({
     setLog(l);
     loadLog(l);
   };
-  const pickTab = k => {
+  const pickTab = (k, lane = "standard") => {
+    setInitialLane(lane);
     setRunId(null);
     setTab(k);
-    history.pushState(null, "", "#" + k);
+    history.pushState({
+      lane
+    }, "", "#" + k);
   };
-  const TABS = [["dashboard", "Dashboard"], ["progress", "Progress", folders.length], ["add", "Add recordings"], ["reports", "AI report", Object.keys(reports).length], ["old", "Master Sheet"], ["settings", "Settings"]];
+  const TABS = [["dashboard", "Dashboard"], ["progress", "Progress", folders.length], ["add", "Add recordings"], ["reports", "Reports", Object.keys(reports).length], ["old", "Master Sheet"], ["settings", "Settings"]];
   return React.createElement(FirstLookCtx.Provider, {
     value: firstLook
   }, React.createElement("div", {
@@ -5347,9 +5544,13 @@ function App({
     }
   }, React.createElement("div", null, React.createElement("div", {
     className: "brand"
-  }, "MEA Bench"), React.createElement("div", {
+  }, React.createElement(Grid, {
+    s: 25
+  }), " MEA Bench"), React.createElement("div", {
     className: "brand-sub"
-  }, "Ben-Shalom Lab, recordings in and reports out")), React.createElement("div", {
+  }, "Ben-Shalom Lab")), cfg.dry_run && React.createElement("span", {
+    className: "test-mode"
+  }, "Test mode \xB7 No analyses will run"), React.createElement("div", {
     className: "grow"
   }), React.createElement("div", {
     className: "ctrl"
@@ -5404,6 +5605,10 @@ function App({
   }), !runId && tab === "dashboard" && React.createElement(Dashboard, {
     user: user,
     toast: toast,
+    cfg: cfg,
+    choose: lane => pickTab("add", lane),
+    goReports: () => pickTab("reports"),
+    goProgress: () => pickTab("progress"),
     goSettings: () => pickTab("settings"),
     goMaster: () => pickTab("old")
   }), !runId && tab === "progress" && React.createElement(React.Fragment, null, React.createElement("div", {
@@ -5446,18 +5651,19 @@ function App({
     onResume: onResume,
     onPriority: onPriority,
     feed: feed,
-    goAdd: () => setTab("add"),
+    goAdd: () => pickTab("add"),
     cfg: cfg,
     host: status?.host,
     limits: status?.limits
   })), !runId && tab === "add" && React.createElement(AddRecordings, {
+    initialLane: initialLane,
     projects: projects,
     cfg: cfg,
     toast: toast,
     ask: ask,
     onQueued: () => {
       refresh(true);
-      setTab("progress");
+      pickTab("progress");
     }
   }), !runId && tab === "reports" && React.createElement(AiReport, {
     cfg: cfg,
@@ -5484,7 +5690,7 @@ function App({
     onProjects: () => refresh(true)
   }), React.createElement("div", {
     className: "foot"
-  }, React.createElement("span", null, "Orchestration-MEA"), React.createElement("span", null, "\xB7"), React.createElement("span", null, "recordings are only ever read, never changed")), log && React.createElement(LogDrawer, {
+  }, React.createElement("span", null, "MEA Bench"), React.createElement("span", null, "\xB7"), React.createElement("span", null, "recordings are only ever read, never changed")), log && React.createElement(LogDrawer, {
     log: log,
     live: logLive,
     onClose: () => setLog(null)
@@ -5550,12 +5756,14 @@ function Login({
     className: "card-b"
   }, React.createElement("div", {
     className: "brand"
-  }, "MEA Bench"), React.createElement("div", {
+  }, React.createElement(Grid, {
+    s: 25
+  }), " MEA Bench"), React.createElement("div", {
     className: "brand-sub",
     style: {
       marginBottom: 20
     }
-  }, "Ben-Shalom Lab, recordings in and reports out"), React.createElement("form", {
+  }, "Ben-Shalom Lab"), React.createElement("form", {
     onSubmit: go,
     noValidate: true
   }, React.createElement("label", {

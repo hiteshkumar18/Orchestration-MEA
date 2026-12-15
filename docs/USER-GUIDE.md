@@ -207,8 +207,8 @@ tunnel** — a private connection from your computer.
    http://localhost:<your-port>
    ```
 
-You see **MEA Bench** with five tabs: **Dashboard** (opens first),
-**Progress**, **Add recordings**, **AI report**, **Settings**.
+The six tabs are **Dashboard**, **Progress**, **Add recordings**, **Reports**,
+**Master Sheet** and **Settings**.
 
 When you are done, close the browser tab and close the terminal window (or
 press **Ctrl + C** in it). The analyses keep running on the analysis computer.
@@ -287,7 +287,19 @@ There are two ways. Most people use the first.
 
 ### Choose dates yourself — "Add recordings" tab
 
-1. Open **Add recordings**. You see a card for every recording date in a watched
+Start on the **Dashboard** and choose a pipeline.
+
+- **MEA Orchestration** is the default. It runs the lab’s Network analysis
+  and Activity scans according to Settings. New recordings in watched
+  projects and the Master Sheet always use this pipeline.
+- **Nextflow** sorts spikes in Network recordings with KiloSort
+  and can take several hours per well. You’ll see this choice when the
+  Pipeline Maintaining Person has enabled it.
+- **Use both pipelines** saves two sets of results. A recording with only
+  an Activity scan can only use MEA Orchestration.
+
+1. On **Add recordings**, check **Pipeline** before picking dates. You can
+   change it here. You see a card for every recording date in a watched
    project; pick another watched project from the list at the top, or **Look
    somewhere else** for any other folder.
    - **analysed** — already done.
@@ -332,7 +344,10 @@ stopped, you can see who stopped it.
 
 ## Part 5 — Follow progress
 
-Open **Progress**.
+Open **Progress**. If you chose both pipelines, the same date has two lines.
+Use **Details** on the **Nextflow** line to find its results folder and reports.
+Retrying Nextflow keeps completed wells and runs only the missing ones.
+The **Reports** tab shows MEA Orchestration reports.
 
 The four numbers at the top count recording dates: **Waiting**, **Analysing**,
 **Done**, **Need attention**. Below them, in this order:
@@ -343,7 +358,7 @@ The four numbers at the top count recording dates: **Waiting**, **Analysing**,
   at a glance that every computer is busy.
 - **Running now**: the same dates with their buttons (Wells, Log, Hold).
 - **Next in line**: the dates waiting, first in line at the top.
-- Then each project, with one line per date that is done or on hold.
+- Then each project, with a line for each pipeline used on a finished or held date.
 
 If a yellow bar says **This page was updated on the server**, press **Reload**:
 the page you have open is older than the bench's.
@@ -393,8 +408,7 @@ Typical times with spike sorting off: a few minutes per well, so roughly
 The **Dashboard** tab answers "is everything all right?" at a glance. It
 updates by itself every few seconds; you never need to reload.
 
-**From top to bottom:**
-
+- **Analyse recordings** — choose a pipeline and recording dates, or open reports.
 - **Status line** — whether the page is watching for new recordings, and how
   many analyses are running out of how many are allowed at once.
 - **Needs attention** — only shown when something needs you: a failed date, an
@@ -446,12 +460,13 @@ A finished date says *no report yet* while its report is still being made.
 
 ## Part 6 — Get a report from an AI
 
-Reports are written by an AI assistant that runs on the analysis computer and
-follows the lab's instructions. You can use any assistant that runs there and
+For a written interpretation, run your own AI assistant in a terminal on
+the analysis computer. The bench does not start an AI or write the interpretation
+automatically. You can use any assistant that runs there and
 can run commands — for example **Claude Code** (`claude`) or **ChatGPT Codex**
 (`codex`). The first time, it asks you to sign in with your own account.
 
-**The standard report can be made for you.** In the **AI report** tab, open
+**The standard report can be made for you.** In the **Reports** tab, open
 **Making reports** and switch on **Make the report automatically when dates
 finish**. Every date then gets the lab's standard report as soon as its
 analyses end, with whichever analyses were run: Network analysis, Activity
@@ -495,7 +510,7 @@ results folder: every time you start analysing, the tool places
    - a short plain-language summary with the main numbers,
    - what to be careful about (unreliable wells, noisy electrodes, silent wells).
 
-**Open the report:** in the control page, **AI report** tab → **Open report**
+**Open the report:** in the control page, **Reports** tab → **Open report**
 (or the **Report** button on that date's line in **Progress**).
 
 **What is in a report**
@@ -523,7 +538,7 @@ builds the lab's first-look report (BenShalomLab/MEA_Bench_Reports) for the whol
 project every time a date's report is made: plate and well identity, QC, activity
 development, electrode maps, six Network metrics and example rasters, with a
 backup site of every plate and run. It takes about 10 minutes and is built one
-project at a time on the analysis computer. In the **AI report** tab each project
+project at a time on the analysis computer. In the **Reports** tab each project
 has a **First look** line with **Open report** and **Rebuild**; if a build fails,
 the line says why. The report writes only to its own folder (`REPORTS_ROOT`), never
 to the results or the NAS.
@@ -534,7 +549,7 @@ owner confirms the design (`status: owner-confirmed` in
 "Reference preview".
 
 To set it up (once per computer), see `docs/BENCH_HOOK.md` in MEA_Bench_Reports,
-then in **AI report → Making reports** give the MEA_Bench_Reports folder, its
+then in **Reports → Making reports** give the MEA_Bench_Reports folder, its
 configuration file and its Python, and switch it on. It is off until then.
 
 ---
