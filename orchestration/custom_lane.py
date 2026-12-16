@@ -230,7 +230,17 @@ if steps.get("tidy") == "standard":
     p.run_analyzer()
 elif kind == "analyzed":
     # Nextflow's analyzer has everything MEA-Analysis's reports read except
-    # waveforms, which they plot: computed here, in the scratch copy.
+    # waveforms, which they plot: computed here, in the scratch copy. Its
+    # metric tables were pickled under NumPy 2, where numpy.core is called
+    # numpy._core: MEA-Analysis's NumPy 1 reads them under that name.
+    import importlib, numpy, numpy.core
+    if not hasattr(numpy, "_core"):
+        sys.modules.setdefault("numpy._core", numpy.core)
+        for name in ("numeric", "multiarray", "_multiarray_umath", "umath", "fromnumeric", "records", "_internal"):
+            try:
+                sys.modules.setdefault(f"numpy._core.{name}", importlib.import_module(f"numpy.core.{name}"))
+            except ImportError:
+                pass
     p.analyzer = si.load_sorting_analyzer(one("postprocessed_*.zarr", Path(src) / "data"))
     if not p.analyzer.has_recording():
         p.analyzer.set_temporary_recording(p.recording)

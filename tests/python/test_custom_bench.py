@@ -194,6 +194,11 @@ class CustomBench(Base):
         self.assertIn(f"{r['folder']}/{self.W0}/logs/", e["error"])
         self.assertTrue((self.custom_out / "B6J" / "260901" / r["folder"] / self.W0 / "logs"
                          / "run-standard.out").is_file())
+        # The same pipeline again needs "analyse again"; another one is simply a new run.
+        self.assertEqual(w.queue_folders([str(d)], lane="custom", recipe=r)["queued"], [])
+        other = self.recipe(name="Everything standard", prepare="standard", clean="standard",
+                            spikes="standard_detect", tidy="skip")
+        self.assertEqual(len(w.queue_folders([str(d)], lane="custom", recipe=other)["queued"]), 1)
 
 
 if __name__ == "__main__":

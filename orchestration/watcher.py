@@ -4822,6 +4822,12 @@ class Watcher:
             for job in jobs:
                 key = self.state_key(d.resolve(), job)
                 status = self.state.status(key)
+                ran = self.state.get(key).get("recipe") if job == JOB_CUSTOM else None
+                if (ran and recipe and status in self.TERMINAL
+                        and ran.get("folder") != recipes.folder_name(recipe)):
+                    # Another pipeline's run, finished or failed: this one is new.
+                    self.state.reset(key)
+                    status = None
                 if status in ("detected", "dispatched", "running", "queued"):
                     by = self.state.get(key).get("started_by")
                     skipped.append({"path": str(d), "job": job,
