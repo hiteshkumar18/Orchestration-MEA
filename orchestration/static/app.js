@@ -977,8 +977,10 @@ function Line({
   const dt = prettyDate(f.date);
   const net = f.jobs.find(j => j.job === "network"),
     scan = f.jobs.find(j => j.job === "activity");
-  const nf = f.jobs.find(j => j.job === "nextflow");
-  const note = nf ? plainNote(nf) : net ? plainNote(net) : null;
+  const nf = f.jobs.find(j => j.job === "nextflow"),
+    cp = f.jobs.find(j => j.job === "custom");
+  const well = nf || cp;
+  const note = well ? plainNote(well) : net ? plainNote(net) : null;
   const busy = st === "running";
   const waiting = f.jobs.filter(j => j.line_position);
   const prio = f.jobs.some(j => j.priority && ["dispatched", "queued", "running"].includes(j.status));
@@ -1014,11 +1016,11 @@ function Line({
     className: "note-l"
   }, sum.complete, " wells finished so far"), (refined || note) && React.createElement("span", {
     className: "note-l " + (refined || note).k
-  }, (refined || note).t)), startedBy(net || scan || nf) && React.createElement("div", {
+  }, (refined || note).t)), startedBy(net || scan || well) && React.createElement("div", {
     className: "hint-s who"
-  }, startedBy(net || scan || nf), net && scan && scan.started_by && scan.started_by !== net.started_by ? ` · activity scan ${startedBy(scan)}` : ""), React.createElement("div", {
+  }, startedBy(net || scan || well), net && scan && scan.started_by && scan.started_by !== net.started_by ? ` · activity scan ${startedBy(scan)}` : ""), React.createElement("div", {
     className: "lanes"
-  }, !nf && React.createElement("strong", null, "MEA Orchestration"), [["Network", net], ["Activity scan", scan], ["Nextflow", nf]].filter(x => x[1]).map(([n, j]) => {
+  }, !well && React.createElement("strong", null, "MEA Orchestration"), [["Network", net], ["Activity scan", scan], ["Nextflow", nf], [pipelineName("custom", null, cp?.recipe), cp]].filter(x => x[1]).map(([n, j]) => {
     const x = jobInfo(j.status);
     return React.createElement("span", {
       className: "lane",
@@ -1032,14 +1034,14 @@ function Line({
     className: "flow"
   }, React.createElement("i", null))), React.createElement("div", {
     className: "acts"
-  }, report && !nf && React.createElement("a", {
+  }, report && !well && React.createElement("a", {
     className: "btn ink sm",
     href: `/api/reports/view?path=${encodeURIComponent(report.path)}`,
     target: "_blank",
     rel: "noopener"
   }, React.createElement(Doc, {
     s: 14
-  }), " Report"), report && !nf && React.createElement(FirstLookLink, {
+  }), " Report"), report && !well && React.createElement(FirstLookLink, {
     project: f.project
   }), net && React.createElement("button", {
     className: "btn sm",
@@ -1047,15 +1049,15 @@ function Line({
     onClick: () => onWells(f)
   }, React.createElement(Grid, {
     s: 14
-  }), " Wells"), (net?.log || scan?.log || nf?.log) && React.createElement("button", {
+  }), " Wells"), (net?.log || scan?.log || well?.log) && React.createElement("button", {
     className: "btn sm",
     onClick: () => onLog(f)
   }, React.createElement(Lines, {
     s: 14
-  }), " Log"), (net?.run_id || scan?.run_id || nf?.run_id) && React.createElement("button", {
+  }), " Log"), (net?.run_id || scan?.run_id || well?.run_id) && React.createElement("button", {
     className: "btn sm",
     title: "Steps, wells, outputs and settings of this run",
-    onClick: () => goRun(net?.run_id || scan?.run_id || nf?.run_id)
+    onClick: () => goRun(net?.run_id || scan?.run_id || well?.run_id)
   }, React.createElement(Chev, {
     s: 14
   }), " Details"), f.jobs.some(j => HOLDABLE.includes(j.status)) && React.createElement("button", {
@@ -1077,7 +1079,7 @@ function Line({
   }), " Resume"), React.createElement("button", {
     className: "btn ghost sm",
     disabled: busy || st === "dispatched",
-    title: "Analyse again with " + pipelineName(laneOf(f)),
+    title: "Analyse again with " + pipelineName(laneOf(f), f),
     "aria-label": "Analyse again",
     onClick: () => onAgain(f)
   }, React.createElement(Again, {
@@ -1201,7 +1203,7 @@ function Computers({
         className: "mach-d"
       }, label(f)), React.createElement("div", {
         className: "hint-s"
-      }, pipelineName(laneOf(f))), React.createElement("div", {
+      }, pipelineName(laneOf(f), f)), React.createElement("div", {
         className: "mach-p"
       }, prettyProject(f.project)), React.createElement("div", {
         className: "hint-s"
@@ -1359,19 +1361,20 @@ function Progress({
     className: "feed-m"
   }, l.message)))))));
 }
-const pipelineName = lane => ({
+const pipelineName = (lane, f, recipe) => lane === "custom" ? `Custom pipeline “${(recipe || f?.jobs?.find(j => j.recipe)?.recipe)?.name || "?"}”` : {
   standard: "MEA Orchestration",
   nextflow: "Nextflow",
   both: "MEA Orchestration + Nextflow"
-})[lane];
-const laneOf = f => f.jobs[0]?.job === "nextflow" ? "nextflow" : "standard";
+}[lane];
+const laneOf = f => f.jobs.length && f.jobs.every(j => j.job === "custom") ? "custom" : f.jobs[0]?.job === "nextflow" ? "nextflow" : "standard";
 function AddRecordings({
   projects,
   cfg,
   toast,
   ask,
   onQueued,
-  initialLane
+  initialLane,
+  goPipelines
 }) {
   const watched = (projects || []).filter(p => p.exists !== false);
   const first = (watched.find(p => !p.paused) || watched[0])?.path || "";
@@ -1381,9 +1384,18 @@ function AddRecordings({
   const [sel, setSel] = useState({});
   const [again, setAgain] = useState(false);
   const [prio, setPrio] = useState(false);
-  const [lane, setLane] = useState(cfg.nextflow_enabled ? initialLane : "standard");
+  const [pick, setPick] = useState(() => initialLane?.startsWith("recipe:") ? cfg.custom_enabled ? initialLane : "standard" : cfg.nextflow_enabled ? initialLane : "standard");
+  const lane = pick.startsWith("recipe:") ? "custom" : pick,
+    recipeId = lane === "custom" ? pick.slice(7) : null;
   const nfOn = !!cfg?.nextflow_enabled,
     nfBad = (cfg?.nextflow_problems || []).join(" ");
+  const cpOn = !!cfg?.custom_enabled,
+    cpBad = (cfg?.custom_problems || []).join(" ");
+  const [saved, setSaved] = useState([]);
+  useEffect(() => {
+    if (cpOn) api("/api/recipes").then(d => setSaved(d.recipes || [])).catch(() => {});
+  }, [cpOn]);
+  const recipe = saved.find(r => r.id === recipeId);
   const [busy, setBusy] = useState(false);
   const [browse, setBrowse] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -1424,11 +1436,16 @@ function AddRecordings({
     }
     let cancelled = false;
     setChecking(true);
+    if (lane === "custom" && !recipe) {
+      setChecking(false);
+      return;
+    }
     api("/api/queue/inspect", {
       method: "POST",
       body: JSON.stringify({
         folders: entries.map(x => x.path),
-        lane
+        lane,
+        recipe_id: recipeId
       })
     }).then(ins => {
       if (cancelled) return;
@@ -1451,7 +1468,7 @@ function AddRecordings({
     return () => {
       cancelled = true;
     };
-  }, [entries, lane, toast]);
+  }, [entries, lane, recipeId, !!recipe, toast]);
   const started = useRef(false);
   useEffect(() => {
     const at = recall("mea-add-dir") || first;
@@ -1476,13 +1493,13 @@ function AddRecordings({
   const chosenDone = chosen.filter(done).length;
   const eligible = p => !info[p] || info[p].jobs?.length > 0;
   const fresh = (entries || []).filter(x => eligible(x.path) && !done(x.path) && x.finished !== false);
-  const unavailable = lane !== "standard" && (!nfOn || !!nfBad);
+  const unavailable = lane === "custom" ? !cpOn || !!cpBad || !recipe : lane !== "standard" && (!nfOn || !!nfBad);
   const go = async () => {
     if (unavailable || checking || busy) return;
     if (chosenDone && again && !(await ask({
       title: "Analyse again?",
       ok: "Analyse again",
-      body: `${chosenDone} of these dates were already analysed. ${lane === "nextflow" ? "Nextflow keeps finished wells." : "This can replace MEA Orchestration results."}\n\n` + chosen.filter(done).map(p => `${prettyDate(p.split("/").pop()).big} ${prettyDate(p.split("/").pop()).year}\n` + prevLines(p).map(l => "  • " + l).join("\n")).join("\n\n")
+      body: `${chosenDone} of these dates were already analysed. ${lane === "nextflow" ? "Nextflow keeps finished wells." : lane === "custom" ? "Wells with complete results of this pipeline are kept." : "This can replace MEA Orchestration results."}\n\n` + chosen.filter(done).map(p => `${prettyDate(p.split("/").pop()).big} ${prettyDate(p.split("/").pop()).year}\n` + prevLines(p).map(l => "  • " + l).join("\n")).join("\n\n")
     }))) return;
     setBusy(true);
     try {
@@ -1492,14 +1509,15 @@ function AddRecordings({
           folders: chosen,
           rerun: again,
           priority: prio,
-          lane
+          lane,
+          recipe_id: recipeId
         })
       });
       const n = new Set(r.queued.map(q => q.path)).size;
       const sk = r.skipped || [];
       const nf = r.queued.some(q => q.job === "nextflow"),
         own = r.queued.some(q => q.job !== "nextflow");
-      toast(`${n} date${n === 1 ? "" : "s"} added` + (prio ? " as priority" : "") + " for " + pipelineName(nf ? own ? "both" : "nextflow" : "standard"), (prio ? "They go ahead of every regular date still waiting. " : "They will be analysed in order. ") + "Follow them under Progress." + (sk.length ? `\n\nNot added:\n` + sk.map(x => `${x.path.split("/").pop()} ${x.job ? jobName(x.job) : ""} — ${x.reason}`).join("\n") : ""));
+      toast(`${n} date${n === 1 ? "" : "s"} added` + (prio ? " as priority" : "") + " for " + (lane === "custom" ? pipelineName("custom", null, recipe) : pipelineName(nf ? own ? "both" : "nextflow" : "standard")), (prio ? "They go ahead of every regular date still waiting. " : "They will be analysed in order. ") + "Follow them under Progress." + (sk.length ? `\n\nNot added:\n` + sk.map(x => `${x.path.split("/").pop()} ${x.job ? jobName(x.job) : ""} — ${x.reason}`).join("\n") : ""));
       setSel({});
       setPrio(false);
       onQueued();
@@ -1519,30 +1537,46 @@ function AddRecordings({
     className: "sec-d"
   }, "Choose a project and tick the recording dates you want to analyse.")), React.createElement("div", {
     className: "pipeline-choice"
-  }, nfOn ? React.createElement("label", {
+  }, nfOn || cpOn ? React.createElement("label", {
     title: nfBad || "Choose how to analyse the selected dates"
   }, "Pipeline", React.createElement("select", {
     className: "sel",
     "aria-label": "Pipeline",
-    value: lane,
+    value: pick,
     disabled: busy,
     onChange: e => {
-      setLane(e.target.value);
+      if (e.target.value === "build") {
+        goPipelines();
+        return;
+      }
+      setPick(e.target.value);
       setAgain(false);
     }
   }, React.createElement("option", {
     value: "standard"
-  }, "MEA Orchestration"), React.createElement("option", {
+  }, "MEA Orchestration"), nfOn && React.createElement("option", {
     value: "nextflow",
     disabled: !!nfBad
-  }, "Nextflow"), React.createElement("option", {
+  }, "Nextflow"), nfOn && React.createElement("option", {
     value: "both",
     disabled: !!nfBad
-  }, "Both pipelines"))) : React.createElement("b", null, "MEA Orchestration"), React.createElement("span", {
+  }, "Both pipelines"), cpOn && React.createElement("optgroup", {
+    label: "Custom pipelines"
+  }, saved.map(r => React.createElement("option", {
+    key: r.id,
+    value: "recipe:" + r.id,
+    disabled: !!cpBad
+  }, r.name)), recipeId && !recipe && React.createElement("option", {
+    value: pick
+  }, "Loading\u2026"), React.createElement("option", {
+    value: "build"
+  }, "Build a new pipeline\u2026")))) : React.createElement("b", null, "MEA Orchestration"), React.createElement("span", {
     className: "hint"
-  }, lane === "standard" ? "Network analysis and activity scans follow the lab settings." : lane === "nextflow" ? "Sort spikes in Network recordings with KiloSort. Allow several hours per well." : "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."), nfOn && nfBad && React.createElement("span", {
+  }, lane === "standard" ? "Network analysis and activity scans follow the lab settings." : lane === "nextflow" ? "Sort spikes in Network recordings with KiloSort. Allow several hours per well." : lane === "custom" ? recipe ? `${recipe.summary}. One cluster job per well; results in their own folder.` : "" : "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."), nfOn && nfBad && lane !== "custom" && React.createElement("span", {
     role: "status"
-  }, "Nextflow is unavailable. ", nfBad)), React.createElement("div", {
+  }, "Nextflow is unavailable. ", nfBad), lane === "custom" && cpBad && React.createElement("span", {
+    role: "status"
+  }, "Custom pipelines are unavailable. ", cpBad)), React.createElement("div", {
     className: "card",
     style: {
       marginBottom: 18
@@ -1679,7 +1713,7 @@ function AddRecordings({
       className: "t-code"
     }, dt.year, " \xB7 ", x.name), React.createElement("div", {
       className: "t-what"
-    }, jobs || (lane === "nextflow" && info[x.path] ? "No Network recording" : info[x.path]?.note) || " "), fl && fl.by && React.createElement("div", {
+    }, jobs || (lane !== "standard" && info[x.path] ? "No Network recording" : info[x.path]?.note) || " "), fl && fl.by && React.createElement("div", {
       className: "t-who"
     }, "started by ", fl.by), !fl && who && React.createElement("div", {
       className: "t-who"
@@ -1723,7 +1757,7 @@ function AddRecordings({
     type: "checkbox",
     checked: again,
     onChange: e => setAgain(e.target.checked)
-  }), lane === "nextflow" ? "Check for missing wells again. Finished wells are kept." : "Run MEA Orchestration again for completed dates"))), React.createElement("b", null, pipelineName(lane)), React.createElement("label", {
+  }), lane === "nextflow" || lane === "custom" ? "Check for missing wells again. Finished wells are kept." : "Run MEA Orchestration again for completed dates"))), React.createElement("b", null, pipelineName(lane, null, recipe)), React.createElement("label", {
     className: "prio-pick",
     title: "Priority dates are analysed before every regular date still waiting. Nothing already running is stopped."
   }, React.createElement("input", {
@@ -1739,6 +1773,385 @@ function AddRecordings({
   }) : React.createElement(Play, {
     s: 12
   }), " Analyse ", chosen.length, " date", chosen.length === 1 ? "" : "s")));
+}
+const PIPE = {
+  standard: "MEA Orchestration",
+  nextflow: "Nextflow"
+};
+function StepChain({
+  steps,
+  catalog
+}) {
+  return React.createElement("div", {
+    className: "chain",
+    role: "list"
+  }, (catalog || []).map(s => {
+    const o = s.options.find(x => x.id === steps?.[s.key]);
+    return React.createElement("span", {
+      key: s.key,
+      role: "listitem",
+      className: "link " + (o?.pipeline || "skip"),
+      title: `${s.title}: ${o ? o.label : "?"}`
+    }, React.createElement("span", {
+      className: "link-k"
+    }, s.title), React.createElement("span", {
+      className: "link-v"
+    }, o?.pipeline ? PIPE[o.pipeline] : "Skipped"));
+  }));
+}
+function StepSetting({
+  spec,
+  value,
+  onChange
+}) {
+  const v = value === undefined ? spec.default : value,
+    id = "st-" + spec.key;
+  if (spec.type === "bool") return React.createElement(Switch, {
+    id: id,
+    checked: !!v,
+    onChange: onChange,
+    label: spec.label,
+    hint: spec.hint
+  });
+  return React.createElement("div", {
+    className: "f"
+  }, React.createElement("label", {
+    className: "f-l",
+    htmlFor: id
+  }, spec.label), spec.type === "choice" ? React.createElement("select", {
+    id: id,
+    className: "sel",
+    value: v ?? "",
+    onChange: e => onChange(e.target.value)
+  }, spec.choices.map(([k, l]) => React.createElement("option", {
+    key: k,
+    value: k
+  }, l, k === spec.default ? " (default)" : ""))) : React.createElement("input", {
+    id: id,
+    className: "inp tnum",
+    type: "number",
+    min: spec.min,
+    max: spec.max,
+    step: "1000",
+    placeholder: spec.default == null ? "Automatic" : String(spec.default),
+    value: v ?? "",
+    onChange: e => onChange(e.target.value === "" ? spec.default == null ? null : "" : Number(e.target.value))
+  }), spec.hint && React.createElement("span", {
+    className: "hint-s"
+  }, spec.hint));
+}
+const planLine = p => !p ? "" : [p.convert && "Nextflow converts each well to NWB", p.stages.length && `Nextflow runs ${p.all_stages ? "every stage" : p.stages.join(", ")}`, Object.keys(p.standard).length && `MEA Orchestration runs ${Object.keys(p.standard).join(", ")}` + (p.stages.length || p.convert ? " on what Nextflow handed over" : "")].filter(Boolean).join(", then ") + ".";
+function PipelineBuilder({
+  start,
+  catalog,
+  defaults,
+  toast,
+  onSaved,
+  onCancel
+}) {
+  const [name, setName] = useState(start?.name || "");
+  const [steps, setSteps] = useState(() => ({
+    ...defaults,
+    ...(start?.steps || {})
+  }));
+  const [settings, setSettings] = useState(() => start?.settings || {});
+  const [check, setCheck] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let gone = false;
+    api("/api/recipes/check", {
+      method: "POST",
+      body: JSON.stringify({
+        steps
+      })
+    }).then(r => {
+      if (!gone) setCheck(r);
+    }).catch(e => {
+      if (!gone) toast("Could not check the pipeline", e.message, "error");
+    });
+    return () => {
+      gone = true;
+    };
+  }, [steps, toast]);
+  const rows = check?.steps || catalog;
+  const ok = !!check && !check.problems.length && !!name.trim();
+  const setVal = (block, k, v) => setSettings(s => ({
+    ...s,
+    [block]: {
+      ...(s[block] || {}),
+      [k]: v
+    }
+  }));
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await api(start?.id ? `/api/recipes/${start.id}` : "/api/recipes", {
+        method: start?.id ? "PUT" : "POST",
+        body: JSON.stringify({
+          name,
+          steps,
+          settings
+        })
+      });
+      toast("Pipeline saved", `${r.recipe.name}: ${r.recipe.summary}`);
+      onSaved(r.recipe);
+    } catch (e) {
+      toast("Not saved", e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return React.createElement("div", {
+    className: "card"
+  }, React.createElement("div", {
+    className: "card-b"
+  }, React.createElement("div", {
+    className: "f",
+    style: {
+      maxWidth: 420
+    }
+  }, React.createElement("label", {
+    className: "f-l",
+    htmlFor: "pl-name"
+  }, "Name"), React.createElement("input", {
+    id: "pl-name",
+    className: "inp",
+    value: name,
+    maxLength: 60,
+    placeholder: "e.g. Nextflow sorting, standard bursts",
+    onChange: e => setName(e.target.value)
+  })), React.createElement("ol", {
+    className: "steps"
+  }, rows.map((s, i) => {
+    const chosen = s.options.find(o => o.id === steps[s.key]);
+    const block = `${s.key}.${steps[s.key]}`;
+    const blocked = s.options.filter(o => !o.ok && o.why && !o.why.startsWith("Change "));
+    return React.createElement("li", {
+      key: s.key,
+      className: "step",
+      "data-ok": s.ok
+    }, React.createElement("div", {
+      className: "step-h"
+    }, React.createElement("span", {
+      className: "step-n"
+    }, i + 1), React.createElement("span", {
+      className: "step-t"
+    }, s.title)), React.createElement("div", {
+      className: "seg",
+      role: "radiogroup",
+      "aria-label": s.title
+    }, s.options.map(o => React.createElement("button", {
+      key: o.id,
+      type: "button",
+      role: "radio",
+      "aria-checked": steps[s.key] === o.id,
+      className: "seg-o " + (o.pipeline || "skip"),
+      disabled: !o.ok && steps[s.key] !== o.id,
+      title: o.ok ? o.about : o.why,
+      onClick: () => setSteps(x => ({
+        ...x,
+        [s.key]: o.id
+      }))
+    }, React.createElement("span", {
+      className: "seg-p"
+    }, o.pipeline ? PIPE[o.pipeline] : "Skip"), React.createElement("span", {
+      className: "seg-l"
+    }, o.label, o.gpu ? " · GPU" : "")))), chosen && (s.ok ? React.createElement("div", {
+      className: "hint-s"
+    }, chosen.about) : React.createElement("div", {
+      className: "step-why",
+      role: "alert"
+    }, s.why)), s.ok && blocked.length > 0 && React.createElement("div", {
+      className: "hint-s step-not"
+    }, blocked.map(o => `${o.label}: ${o.why}`).join(" ")), s.ok && chosen?.settings?.length > 0 && React.createElement("details", {
+      className: "adv step-adv"
+    }, React.createElement("summary", null, React.createElement("span", {
+      className: "chev"
+    }, React.createElement(Chev, {
+      s: 13
+    })), "Advanced settings"), React.createElement("div", {
+      className: "row2",
+      style: {
+        marginTop: 8
+      }
+    }, chosen.settings.map(sp => React.createElement(StepSetting, {
+      key: sp.key,
+      spec: sp,
+      value: settings[block]?.[sp.key],
+      onChange: v => setVal(block, sp.key, v)
+    })))));
+  })), check && (check.problems.length ? React.createElement(Callout, {
+    kind: "amber",
+    icon: React.createElement(Alert, {
+      s: 17
+    })
+  }, "This pipeline cannot run yet. ", check.problems[0]) : React.createElement(Callout, {
+    kind: "green",
+    icon: React.createElement(Check, {
+      s: 17
+    })
+  }, planLine(check.plan), " One cluster job per well on labtower1 or labtower2", check.plan.gpu ? ", with its graphics card" : "", ". Results go to their own folder, never into MEA Orchestration\u2019s or Nextflow\u2019s.")), start?.id && React.createElement("p", {
+    className: "hint-s"
+  }, "Dates already added keep the steps they were added with; results of the earlier version stay in their own folder."), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 10,
+      marginTop: 14,
+      flexWrap: "wrap"
+    }
+  }, React.createElement("button", {
+    className: "btn ink",
+    disabled: !ok || busy,
+    onClick: save
+  }, busy ? React.createElement("span", {
+    className: "spin"
+  }) : React.createElement(Check, {
+    s: 14
+  }), " Save pipeline"), React.createElement("button", {
+    className: "btn ghost",
+    onClick: onCancel
+  }, "Cancel"), !name.trim() && React.createElement("span", {
+    className: "hint",
+    style: {
+      alignSelf: "center"
+    }
+  }, "Give it a name to save it."))));
+}
+function Pipelines({
+  cfg,
+  toast,
+  ask,
+  goAdd
+}) {
+  const [data, setData] = useState(null);
+  const [edit, setEdit] = useState(null);
+  const load = useCallback(() => api("/api/recipes").then(setData).catch(e => toast("Could not load the pipelines", e.message, "error")), [toast]);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const remove = async r => {
+    if (!(await ask({
+      title: `Remove “${r.name}”?`,
+      danger: true,
+      ok: "Remove",
+      body: "It is taken off the list. Results it already made stay where they are, and dates already added with it carry on."
+    }))) return;
+    try {
+      await api(`/api/recipes/${r.id}`, {
+        method: "DELETE"
+      });
+      toast("Pipeline removed", r.name);
+      load();
+    } catch (e) {
+      toast("Not removed", e.message, "error");
+    }
+  };
+  const off = !cfg.custom_enabled,
+    bad = (cfg.custom_problems || []).join(" ");
+  return React.createElement("div", {
+    className: "rise"
+  }, React.createElement("div", {
+    className: "sec-h"
+  }, React.createElement("div", {
+    className: "sec-t"
+  }, "Pipelines"), React.createElement("div", {
+    className: "sec-d"
+  }, "Build a pipeline from MEA Orchestration\u2019s and Nextflow\u2019s steps, save it, and pick it under Add recordings.")), off ? React.createElement("div", {
+    style: {
+      marginBottom: 14
+    }
+  }, React.createElement(Callout, {
+    kind: "amber",
+    icon: React.createElement(Alert, {
+      s: 17
+    })
+  }, "Custom pipelines are switched off. Turn them on under Settings \u2192 Where analyses run.")) : bad && React.createElement("div", {
+    style: {
+      marginBottom: 14
+    }
+  }, React.createElement(Callout, {
+    kind: "amber",
+    icon: React.createElement(Alert, {
+      s: 17
+    })
+  }, bad)), !data ? React.createElement("div", {
+    className: "skel",
+    style: {
+      height: 180
+    }
+  }) : edit ? React.createElement(PipelineBuilder, {
+    start: edit,
+    catalog: data.steps,
+    defaults: data.default_steps,
+    toast: toast,
+    onSaved: () => {
+      setEdit(null);
+      load();
+    },
+    onCancel: () => setEdit(null)
+  }) : React.createElement(React.Fragment, null, React.createElement("button", {
+    className: "btn ink",
+    style: {
+      marginBottom: 14
+    },
+    onClick: () => setEdit({})
+  }, "New pipeline"), !data.import_ready && React.createElement("p", {
+    className: "hint-s",
+    style: {
+      marginTop: 0
+    }
+  }, "For now Nextflow\u2019s steps come first and MEA Orchestration\u2019s after them: Nextflow cannot take MEA Orchestration\u2019s results until the Nextflow pipeline has an import step."), data.recipes.length === 0 ? React.createElement("div", {
+    className: "empty"
+  }, React.createElement("div", {
+    className: "empty-t"
+  }, "No pipelines saved yet."), React.createElement("div", {
+    className: "empty-d"
+  }, "Start one with New pipeline.")) : React.createElement("div", {
+    className: "pipes"
+  }, data.recipes.map(r => React.createElement("div", {
+    key: r.id,
+    className: "card"
+  }, React.createElement("div", {
+    className: "card-b"
+  }, React.createElement("div", {
+    className: "pipes-h"
+  }, React.createElement("b", null, r.name), React.createElement("span", {
+    className: "hint-s"
+  }, "by ", r.updated_by || r.created_by || "someone", " \xB7 ", whenStarted(r.updated_at))), React.createElement(StepChain, {
+    steps: r.steps,
+    catalog: data.steps
+  }), React.createElement("div", {
+    className: "hint-s",
+    style: {
+      margin: "8px 0 12px"
+    }
+  }, "Results folder ", React.createElement("span", {
+    className: "mono"
+  }, r.folder)), React.createElement("div", {
+    className: "acts",
+    style: {
+      justifyContent: "flex-start"
+    }
+  }, React.createElement("button", {
+    className: "btn sm ink",
+    disabled: off,
+    onClick: () => goAdd("recipe:" + r.id)
+  }, React.createElement(Play, {
+    s: 11
+  }), " Use for dates"), React.createElement("button", {
+    className: "btn sm",
+    onClick: () => setEdit(r)
+  }, "Change"), React.createElement("button", {
+    className: "btn sm",
+    onClick: () => setEdit({
+      name: `${r.name} (copy)`,
+      steps: r.steps,
+      settings: r.settings
+    })
+  }, "Copy"), React.createElement("button", {
+    className: "btn sm ghost",
+    onClick: () => remove(r)
+  }, "Remove"))))))));
 }
 function FirstLookLine({
   r,
@@ -2704,7 +3117,43 @@ function ClusterSettings({
     icon: React.createElement(Alert, {
       s: 17
     })
-  }, cfg.nextflow_problems.join(" "))))))));
+  }, cfg.nextflow_problems.join(" ")))), "custom_enabled" in cfg && React.createElement("div", {
+    style: {
+      marginTop: 22
+    }
+  }, React.createElement(Switch, {
+    id: "cp",
+    checked: !!cfg.custom_enabled,
+    onChange: v => setT("custom_enabled", v),
+    label: "Offer custom pipelines for dates added by hand",
+    hint: "People build pipelines from MEA Orchestration\u2019s and Nextflow\u2019s steps on the Pipelines page. One cluster job per well on labtower1 and labtower2."
+  }), cfg.custom_enabled && React.createElement("div", {
+    className: "row2",
+    style: {
+      marginTop: 10
+    }
+  }, React.createElement("div", {
+    className: "f"
+  }, React.createElement("label", {
+    className: "f-l",
+    htmlFor: "cl-cpout"
+  }, "Custom pipelines\u2019 results folder"), React.createElement("input", {
+    id: "cl-cpout",
+    className: "inp mono",
+    value: cfg.custom_output_dir || "",
+    onChange: e => setT("custom_output_dir", e.target.value)
+  }), React.createElement("span", {
+    className: "hint-s"
+  }, "Each date in <project>/<date>/<pipeline>/: one folder per well, with the steps and settings it ran with."))), cfg.custom_enabled && (cfg.custom_problems || []).length > 0 && React.createElement("div", {
+    style: {
+      marginTop: 10
+    }
+  }, React.createElement(Callout, {
+    kind: "amber",
+    icon: React.createElement(Alert, {
+      s: 17
+    })
+  }, cfg.custom_problems.join(" "))))))));
 }
 function OldProjectsSettings({
   cfg,
@@ -3277,7 +3726,7 @@ const RUN_SAY = {
   detected: ["Found (test mode)", "wait"]
 };
 const runSay = st => RUN_SAY[st] || [st || "—", "wait"];
-const jobName = j => j === "nextflow" ? "Nextflow" : "MEA Orchestration · " + (j === "activity" ? "Activity scan" : "Network analysis");
+const jobName = j => j === "nextflow" ? "Nextflow" : j === "custom" ? "Custom pipeline" : "MEA Orchestration · " + (j === "activity" ? "Activity scan" : "Network analysis");
 const HEARTBEAT = /^running .+ · last log output .+ ago$/;
 const goRun = id => {
   if (id) location.hash = "run/" + id;
@@ -4405,7 +4854,10 @@ function PipelineStart({
   }, "Nextflow is unavailable. ", problem) : React.createElement("button", {
     className: "btn ghost both",
     onClick: () => choose("both")
-  }, "Use both pipelines ", React.createElement(Chev, null))));
+  }, "Use both pipelines ", React.createElement(Chev, null))), cfg.custom_enabled && React.createElement("button", {
+    className: "btn ghost both",
+    onClick: () => choose("build")
+  }, "Build your own pipeline from both ", React.createElement(Chev, null)));
 }
 function Dashboard({
   user,
@@ -4651,6 +5103,26 @@ function Audit() {
     },
     onClick: () => setN(x => x + 50)
   }, "Show more"));
+}
+function RecipeRan({
+  recipe,
+  output
+}) {
+  const [catalog, setCatalog] = useState(null);
+  useEffect(() => {
+    api("/api/recipes").then(d => setCatalog(d.steps)).catch(() => {});
+  }, []);
+  const set = Object.entries(recipe.settings || {}).flatMap(([b, v]) => Object.entries(v).map(([k, x]) => `${b} ${k}=${x ?? "automatic"}`));
+  return React.createElement("dl", {
+    className: "kv"
+  }, React.createElement("dt", null, "Pipeline"), React.createElement("dd", null, "Custom pipeline \u201C", recipe.name, "\u201D"), React.createElement("dt", null, "Steps"), React.createElement("dd", null, catalog ? React.createElement(StepChain, {
+    steps: recipe.steps,
+    catalog: catalog
+  }) : recipe.summary), React.createElement("dt", null, "Settings"), React.createElement("dd", {
+    className: "mono"
+  }, set.join(" · ") || "defaults"), React.createElement("dt", null, "Results"), React.createElement("dd", {
+    className: "mono"
+  }, output ? `${output}/${recipe.folder}` : "See the log"));
 }
 function RunDetail({
   id,
@@ -4989,7 +5461,10 @@ function RunDetail({
     className: "card"
   }, React.createElement("div", {
     className: "card-b"
-  }, d.job === "nextflow" ? React.createElement("dl", {
+  }, d.job === "custom" && st.recipe ? React.createElement(RecipeRan, {
+    recipe: st.recipe,
+    output: d.output_dir
+  }) : d.job === "nextflow" ? React.createElement("dl", {
     className: "kv"
   }, React.createElement("dt", null, "Pipeline"), React.createElement("dd", null, "Nextflow"), React.createElement("dt", null, "Spike sorting"), React.createElement("dd", null, "KiloSort 4", st.nextflow_ks4_batch_size ? " · batch size " + st.nextflow_ks4_batch_size : ""), React.createElement("dt", null, "Results"), React.createElement("dd", {
     className: "mono"
@@ -5019,7 +5494,7 @@ function App({
   const [cfg, setCfg] = useState(null);
   const [status, setStatus] = useState(null);
   const [fatal, setFatal] = useState("");
-  const VIEWS = ["dashboard", "progress", "add", "reports", "old", "settings"];
+  const VIEWS = ["dashboard", "progress", "add", "pipelines", "reports", "old", "settings"];
   const [tab, setTab] = useState(() => {
     const h = location.hash.slice(1);
     if (VIEWS.includes(h)) return h;
@@ -5260,7 +5735,7 @@ function App({
     }
   }));
   const runs = status?.runs || [];
-  const active = (status?.active_jobs?.network || 0) + (status?.active_jobs?.activity || 0) + (status?.active_jobs?.nextflow || 0);
+  const active = (status?.active_jobs?.network || 0) + (status?.active_jobs?.activity || 0) + (status?.active_jobs?.nextflow || 0) + (status?.active_jobs?.custom || 0);
   const watching = !!status?.running;
   const projects = status?.projects || cfg.watch_dirs || [];
   const watchingN = projects.filter(p => !p.paused).length;
@@ -5317,6 +5792,10 @@ function App({
       nextflow_enabled: !!cfg.nextflow_enabled,
       nextflow_output_dir: cfg.nextflow_output_dir || "",
       nextflow_max_jobs: Number(cfg.nextflow_max_jobs) || 1
+    } : {}),
+    ...("custom_enabled" in cfg ? {
+      custom_enabled: !!cfg.custom_enabled,
+      custom_output_dir: cfg.custom_output_dir || ""
     } : {})
   });
   const run_ = async (fn, ok, m) => {
@@ -5376,7 +5855,7 @@ function App({
       running = f.jobs.some(j => j.status === "running");
     const paths = f.jobs.filter(j => HOLDABLE.includes(j.status)).map(j => j.path);
     if (!(await ask({
-      title: `Put ${dt.big} on hold? · ${pipelineName(laneOf(f))}`,
+      title: `Put ${dt.big} on hold? · ${pipelineName(laneOf(f), f)}`,
       danger: running,
       ok: running ? "Stop and hold" : "Put on hold",
       body: running ? "Its analysis is running and will be stopped now. Wells that already finished keep their results, " + "so resuming it later repeats only the well that was in progress." : "It will be taken off the queue and kept for later. Nothing is deleted. Press Resume on it when you want it analysed."
@@ -5399,13 +5878,18 @@ function App({
       })
     }), on ? "Priority" : "Regular", on ? `${dt.big} goes ahead of every regular date still waiting.` : `${dt.big} is back in the regular line.`);
   };
+  const sameRecipe = f => laneOf(f) === "custom" ? {
+    recipe_id: f.jobs[0].recipe?.id,
+    keep_recipe: true
+  } : {};
   const onResume = f => {
     const dt = prettyDate(f.date);
     run_(() => api("/api/queue", {
       method: "POST",
       body: JSON.stringify({
         folders: [f.folder],
-        lane: laneOf(f)
+        lane: laneOf(f),
+        ...sameRecipe(f)
       })
     }), "Resumed", `${dt.big} is back in the queue.`);
   };
@@ -5464,19 +5948,21 @@ function App({
   };
   const onAgain = async f => {
     const dt = prettyDate(f.date);
-    if (laneOf(f) === "nextflow") {
+    if (laneOf(f) === "nextflow" || laneOf(f) === "custom") {
+      const name = pipelineName(laneOf(f), f);
       if (await ask({
-        title: "Finish this date with Nextflow?",
+        title: `Finish this date with ${name}?`,
         ok: "Finish the rest",
-        body: "Nextflow keeps finished wells and runs only the ones without complete results."
+        body: `${laneOf(f) === "custom" ? "It runs with the steps and settings it was added with. " : ""}` + "Finished wells are kept; only the ones without complete results run."
       })) run_(() => api("/api/queue", {
         method: "POST",
         body: JSON.stringify({
           folders: [f.folder],
-          lane: "nextflow",
-          rerun: true
+          lane: laneOf(f),
+          rerun: true,
+          ...sameRecipe(f)
         })
-      }), "Added again", "Nextflow will check for missing wells.");
+      }), "Added again", `${name} will check for missing wells.`);
       return;
     }
     const choice = await ask({
@@ -5522,7 +6008,7 @@ function App({
       lane
     }, "", "#" + k);
   };
-  const TABS = [["dashboard", "Dashboard"], ["progress", "Progress", folders.length], ["add", "Add recordings"], ["reports", "Reports", Object.keys(reports).length], ["old", "Master Sheet"], ["settings", "Settings"]];
+  const TABS = [["dashboard", "Dashboard"], ["progress", "Progress", folders.length], ["add", "Add recordings"], ...(cfg.custom_enabled ? [["pipelines", "Pipelines"]] : []), ["reports", "Reports", Object.keys(reports).length], ["old", "Master Sheet"], ["settings", "Settings"]];
   return React.createElement(FirstLookCtx.Provider, {
     value: firstLook
   }, React.createElement("div", {
@@ -5606,7 +6092,7 @@ function App({
     user: user,
     toast: toast,
     cfg: cfg,
-    choose: lane => pickTab("add", lane),
+    choose: lane => pickTab(lane === "build" ? "pipelines" : "add", lane),
     goReports: () => pickTab("reports"),
     goProgress: () => pickTab("progress"),
     goSettings: () => pickTab("settings"),
@@ -5664,7 +6150,13 @@ function App({
     onQueued: () => {
       refresh(true);
       pickTab("progress");
-    }
+    },
+    goPipelines: () => pickTab("pipelines")
+  }), !runId && tab === "pipelines" && React.createElement(Pipelines, {
+    cfg: cfg,
+    toast: toast,
+    ask: ask,
+    goAdd: l => pickTab("add", l)
   }), !runId && tab === "reports" && React.createElement(AiReport, {
     cfg: cfg,
     reports: reports,

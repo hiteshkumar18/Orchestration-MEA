@@ -66,12 +66,13 @@ from mea_repo import (  # noqa: E402
 )
 import native_picker  # noqa: E402
 from watcher import (  # noqa: E402
-    JobConfig, Watcher, DEFAULT_WORK_DIR, JOB_LABELS, JOB_NEXTFLOW, LANES,
+    JobConfig, Watcher, DEFAULT_WORK_DIR, JOB_CUSTOM, JOB_LABELS, JOB_NEXTFLOW, LANES, WELL_JOBS,
     check_watch_folder, find_recordings, has_finished_marker, list_h5, ListingTimeout,
     path_is_within, same_path, true_case,
 )
 import handoff  # noqa: E402
 import backfill  # noqa: E402
+import recipes  # noqa: E402
 import first_look  # noqa: E402
 import lifecycle  # noqa: E402
 from accounts import Accounts  # noqa: E402
@@ -148,6 +149,18 @@ _accounts_lock = threading.Lock()
 # Open without signing in: the sign-in itself, and asking who is signed in.
 OPEN_API = {"/api/login", "/api/logout", "/api/me"}
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+_recipes: Optional[recipes.RecipeStore] = None
+_recipes_lock = threading.Lock()
+
+
+def get_recipes() -> recipes.RecipeStore:
+    global _recipes
+    with _recipes_lock:
+        if _recipes is None:
+            _recipes = recipes.RecipeStore(WORK_DIR / "recipes.sqlite")
+        return _recipes
 
 
 def get_accounts() -> Accounts:
@@ -322,13 +335,17 @@ class ConfigPayload(BaseModel):
     nextflow_enabled: Optional[bool] = None
     nextflow_output_dir: Optional[str] = None
     nextflow_max_jobs: Optional[int] = None
+    # Custom pipelines (recipes) for dates picked by hand. None keeps what is set.
+    custom_enabled: Optional[bool] = None
+    custom_output_dir: Optional[str] = None
 
 
 CLUSTER_FIELDS = ("executor", "slurm_nodes", "slurm_nas_here", "slurm_cpus", "slurm_mem_gb",
                   "slurm_hours", "slurm_max_jobs", "slurm_gpu_node")
 BACKFILL_FIELDS = ("backfill_enabled", "backfill_sheet", "backfill_min_free_gb",
                    "backfill_first", "backfill_skip")
-NEXTFLOW_FIELDS = ("nextflow_enabled", "nextflow_output_dir", "nextflow_max_jobs")
+NEXTFLOW_FIELDS = ("nextflow_enabled", "nextflow_output_dir", "nextflow_max_jobs",
+                   "custom_enabled", "custom_output_dir")
 
 
 class BrowsePayload(BaseModel):
@@ -371,7 +388,11 @@ class QueuePayload(BaseModel):
     priority: bool = False     # ahead of every regular date still waiting
     redo: bool = False         # every well from the beginning, not only unfinished ones
     auto_handoff: Optional[bool] = None   # None = use the saved setting
-    lane: str = "standard"     # "standard", "nextflow" (Varda's pipeline) or "both"
+    lane: str = "standard"     # "standard", "nextflow" (Varda's pipeline), "both" or "custom"
+    recipe_id: Optional[str] = None   # the saved custom pipeline, for lane "custom"
+    # Resume or finish a custom pipeline's date with the recipe it was added
+    # with (kept with the run), even if the saved one has changed since.
+    keep_recipe: bool = False
 
 
 # --------------------------------------------------------------------------- #
@@ -450,6 +471,8 @@ def api_get_config():
         "nwb_compression": cfg.nwb_compression,
         **{k: getattr(cfg, k) for k in CLUSTER_FIELDS + BACKFILL_FIELDS + NEXTFLOW_FIELDS},
         "nextflow_problems": cfg.nextflow_problems() if cfg.nextflow_enabled else [],
+        "custom_problems": cfg.custom_problems() if cfg.custom_enabled else [],
+        "nextflow_import_ready": cfg.nextflow_import_ready,
         "slurm_client": cfg.slurm_client,
         "cluster_ready": os.access(cfg.slurm_client, os.X_OK),
     }
@@ -1184,7 +1207,7 @@ def _run_detail(run: dict, light: bool = False) -> dict:
         exp = expected_wells_cached(run["folder"], w.cfg.assay_subfolder or "Network")
         progress = estimate(parsed, (exp or {}).get("total") or 0, elapsed)
         progress["expected_known"] = exp is not None
-    if run.get("job") == JOB_NEXTFLOW and state.get("nf_units"):
+    if run.get("job") in WELL_JOBS and state.get("nf_units"):
         units = list(state["nf_units"].values())
         done = sum(u["status"] == "done" for u in units)
         progress = {"done": done, "total": len(units), "fraction": done / len(units), "expected_known": True}
@@ -1197,8 +1220,12 @@ def _run_detail(run: dict, light: bool = False) -> dict:
         out["conversion_summary"] = (parsed or {}).get("conversion_summary")
         return out
     out["log_summary"] = parsed
-    if run.get("job") == JOB_NEXTFLOW:
-        out["outputs"] = run_outputs(run.get("output_dir"), run["folder"], JOB_NEXTFLOW, run.get("log"), [])
+    if run.get("job") in WELL_JOBS:
+        out_dir = run.get("output_dir")
+        recipe = (run.get("settings") or {}).get("recipe") if isinstance(run.get("settings"), dict) else None
+        if run.get("job") == JOB_CUSTOM and out_dir and recipe:
+            out_dir = str(Path(out_dir) / recipe["folder"])
+        out["outputs"] = run_outputs(out_dir, run["folder"], run["job"], run.get("log"), [])
         return out
     try:
         reports = api_reports()["reports"]
@@ -1805,12 +1832,28 @@ def _date_handoff(folder: str) -> None:
     _report_folders([folder], Path(folder).name)
 
 
+def _recipe_for(payload: QueuePayload) -> Optional[dict]:
+    """The saved recipe a custom-pipeline request names; None for the other lanes."""
+    if payload.lane not in LANES:
+        raise HTTPException(400, "Choose MEA Orchestration, Nextflow, both pipelines or a custom pipeline.")
+    if payload.lane != "custom":
+        return None
+    if payload.keep_recipe and len(payload.folders) == 1:
+        w = get_watcher()
+        ran = w.state.get(w.state_key(Path(payload.folders[0]).resolve(), JOB_CUSTOM)).get("recipe")
+        if ran and ran.get("id") == payload.recipe_id:
+            return ran
+    recipe = get_recipes().get(payload.recipe_id or "")
+    if recipe is None:
+        raise HTTPException(400, "Choose a saved custom pipeline (Pipelines page).")
+    return recipe
+
+
 @app.post("/api/queue/inspect")
 def api_queue_inspect(payload: QueuePayload):
     """What queueing these folders would do, before anything is started."""
-    if payload.lane not in LANES:
-        raise HTTPException(400, "Choose MEA Orchestration, Nextflow or both pipelines.")
-    return {"folders": get_watcher().inspect_folders(payload.folders, lane=payload.lane)}
+    recipe = _recipe_for(payload)
+    return {"folders": get_watcher().inspect_folders(payload.folders, lane=payload.lane, recipe=recipe)}
 
 
 @app.post("/api/queue")
@@ -1822,10 +1865,13 @@ def api_queue(payload: QueuePayload, request: Request):
     if errors:
         raise HTTPException(400, {"errors": errors})
 
-    if payload.lane not in LANES:
-        raise HTTPException(400, "Choose MEA Orchestration, Nextflow or both pipelines.")
+    recipe = _recipe_for(payload)
     if JOB_NEXTFLOW in LANES[payload.lane]:
         problems = watcher.cfg.nextflow_problems()
+        if problems:
+            raise HTTPException(400, {"errors": problems})
+    if recipe is not None:
+        problems = watcher.cfg.custom_problems(recipe)
         if problems:
             raise HTTPException(400, {"errors": problems})
 
@@ -1833,10 +1879,11 @@ def api_queue(payload: QueuePayload, request: Request):
     res = watcher.queue_folders(
         payload.folders, rerun=payload.rerun,
         on_complete=_batch_handoff if auto else None, user=_user(request),
-        priority=payload.priority, redo=payload.redo, lane=payload.lane)
+        priority=payload.priority, redo=payload.redo, lane=payload.lane, recipe=recipe)
     if res["queued"]:
         _audit(request, "queued for analysis" + (" again" if payload.rerun else "")
-               + {"standard": "", "nextflow": " with Nextflow", "both": " and with Nextflow"}[payload.lane]
+               + {"standard": "", "nextflow": " with Nextflow", "both": " and with Nextflow",
+                  "custom": f" with the custom pipeline “{(recipe or {}).get('name')}”"}[payload.lane]
                + (", every well from the beginning" if payload.redo else "")
                + (" as priority" if payload.priority else ""),
                _dates(q["path"] for q in res["queued"]))
@@ -1847,6 +1894,73 @@ def api_queue(payload: QueuePayload, request: Request):
                           for s in res["skipped"]})
         raise HTTPException(409, "Nothing was queued.\n" + "\n".join(reasons))
     return res
+
+
+# --------------------------------------------------------------------------- #
+# Routes — custom pipelines (recipes.py)
+# --------------------------------------------------------------------------- #
+class RecipePayload(BaseModel):
+    name: str = ""
+    steps: dict[str, str] = {}
+    settings: dict[str, dict] = {}
+
+
+class RecipeCheckPayload(BaseModel):
+    steps: dict[str, str] = {}
+
+
+@app.get("/api/recipes")
+def api_recipes():
+    """The lab's saved custom pipelines, and the steps to build one from."""
+    ready = get_watcher().cfg.nextflow_import_ready
+    return {"recipes": get_recipes().list(), "steps": recipes.choices(recipes.DEFAULT_STEPS, ready),
+            "default_steps": recipes.DEFAULT_STEPS, "import_ready": ready}
+
+
+@app.post("/api/recipes/check")
+def api_recipes_check(payload: RecipeCheckPayload):
+    """For the builder: which choices each step allows after the ones before it."""
+    ready = get_watcher().cfg.nextflow_import_ready
+    steps = {k: payload.steps.get(k) or "" for k in recipes.STEP_KEYS}
+    return {"steps": recipes.choices(steps, ready), "problems": recipes.problems(steps, ready),
+            "summary": recipes.summary(steps),
+            "plan": recipes.plan({"steps": steps, "settings": {}}) if not recipes.problems(steps, ready) else None}
+
+
+def _save_recipe(payload: RecipePayload, request: Request, recipe_id: Optional[str] = None) -> dict:
+    user = _user(request) or {}
+    try:
+        saved = get_recipes().save(name=payload.name, steps=payload.steps, settings=payload.settings,
+                                   by=user.get("name"), recipe_id=recipe_id,
+                                   import_ready=get_watcher().cfg.nextflow_import_ready)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    _audit(request, "changed the custom pipeline" if recipe_id else "saved a custom pipeline",
+           f"{saved['name']} ({saved['summary']})")
+    return {"recipe": saved}
+
+
+@app.post("/api/recipes")
+def api_recipes_add(payload: RecipePayload, request: Request):
+    return _save_recipe(payload, request)
+
+
+@app.put("/api/recipes/{recipe_id}")
+def api_recipes_change(recipe_id: str, payload: RecipePayload, request: Request):
+    """Change a saved pipeline. Dates already queued with it keep the steps
+    they were queued with; its earlier results stay in their own folder."""
+    return _save_recipe(payload, request, recipe_id)
+
+
+@app.delete("/api/recipes/{recipe_id}")
+def api_recipes_delete(recipe_id: str, request: Request):
+    """Forget a saved pipeline. Its results are not touched."""
+    store = get_recipes()
+    recipe = store.get(recipe_id)
+    if recipe is None or not store.delete(recipe_id):
+        raise HTTPException(404, "That pipeline no longer exists.")
+    _audit(request, "removed the custom pipeline", recipe["name"])
+    return {"ok": True}
 
 
 @app.get("/api/queue")

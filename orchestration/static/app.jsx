@@ -382,8 +382,9 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
   const st=folderState(f.jobs), ji=jobInfo(st);
   const dt=prettyDate(f.date);
   const net=f.jobs.find(j=>j.job==="network"), scan=f.jobs.find(j=>j.job==="activity");
-  const nf=f.jobs.find(j=>j.job==="nextflow");
-  const note=nf?plainNote(nf):net?plainNote(net):null;
+  const nf=f.jobs.find(j=>j.job==="nextflow"), cp=f.jobs.find(j=>j.job==="custom");
+  const well=nf||cp;                 // a lane run one cluster job per well
+  const note=well?plainNote(well):net?plainNote(net):null;
   const busy=st==="running";
   const waiting=f.jobs.filter(j=>j.line_position);
   const prio=f.jobs.some(j=>j.priority&&["dispatched","queued","running"].includes(j.status));
@@ -409,11 +410,12 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
           {busy&&sum?.wells>0&&<span className="note-l">{sum.complete} wells finished so far</span>}
           {(refined||note)&&<span className={"note-l "+(refined||note).k}>{(refined||note).t}</span>}
         </div>
-        {startedBy(net||scan||nf)&&<div className="hint-s who">{startedBy(net||scan||nf)}
+        {startedBy(net||scan||well)&&<div className="hint-s who">{startedBy(net||scan||well)}
           {net&&scan&&scan.started_by&&scan.started_by!==net.started_by?` · activity scan ${startedBy(scan)}`:""}</div>}
         <div className="lanes">
-          {!nf&&<strong>MEA Orchestration</strong>}
-          {[["Network",net],["Activity scan",scan],["Nextflow",nf]].filter(x=>x[1]).map(([n,j])=>{
+          {!well&&<strong>MEA Orchestration</strong>}
+          {[["Network",net],["Activity scan",scan],["Nextflow",nf],[pipelineName("custom",null,cp?.recipe),cp]]
+            .filter(x=>x[1]).map(([n,j])=>{
             const x=jobInfo(j.status);
             return <span className="lane" key={n}><i className={"dot "+(x.k==="ok"?"ok":x.k==="bad"?"bad":x.k==="run"?"run":x.k==="queue"?"queue":"wait")}/>
               {n} <span className="lk">{x.say.toLowerCase()}{j.status==="done"&&j.duration_s?` · took ${dur(j.duration_s)}`:""}</span></span>;})}
@@ -421,13 +423,13 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
         {busy&&<div className="flow"><i/></div>}
       </div>
       <div className="acts">
-        {report&&!nf&&<a className="btn ink sm" href={`/api/reports/view?path=${encodeURIComponent(report.path)}`}
+        {report&&!well&&<a className="btn ink sm" href={`/api/reports/view?path=${encodeURIComponent(report.path)}`}
                     target="_blank" rel="noopener"><Doc s={14}/> Report</a>}
-        {report&&!nf&&<FirstLookLink project={f.project}/>}
+        {report&&!well&&<FirstLookLink project={f.project}/>}
         {net&&<button className="btn sm" aria-expanded={open} onClick={()=>onWells(f)}><Grid s={14}/> Wells</button>}
-        {(net?.log||scan?.log||nf?.log)&&<button className="btn sm" onClick={()=>onLog(f)}><Lines s={14}/> Log</button>}
-        {(net?.run_id||scan?.run_id||nf?.run_id)&&<button className="btn sm" title="Steps, wells, outputs and settings of this run"
-          onClick={()=>goRun(net?.run_id||scan?.run_id||nf?.run_id)}><Chev s={14}/> Details</button>}
+        {(net?.log||scan?.log||well?.log)&&<button className="btn sm" onClick={()=>onLog(f)}><Lines s={14}/> Log</button>}
+        {(net?.run_id||scan?.run_id||well?.run_id)&&<button className="btn sm" title="Steps, wells, outputs and settings of this run"
+          onClick={()=>goRun(net?.run_id||scan?.run_id||well?.run_id)}><Chev s={14}/> Details</button>}
         {f.jobs.some(j=>HOLDABLE.includes(j.status))&&<button className="btn sm"
           title={busy?"Stop this date and keep it for later":"Take this date off the queue and keep it for later"}
           onClick={()=>onHold(f)}><Pause s={14}/> Hold</button>}
@@ -436,7 +438,7 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
           onClick={()=>onPriority(f,!prio)}>{prio?"Make regular":"Make priority"}</button>}
         {f.jobs.some(j=>j.status==="held")&&<button className="btn sm" title="Put this date back in the queue"
           onClick={()=>onResume(f)}><Play s={11}/> Resume</button>}
-        <button className="btn ghost sm" disabled={busy||st==="dispatched"} title={"Analyse again with "+pipelineName(laneOf(f))} aria-label="Analyse again" onClick={()=>onAgain(f)}><Again s={14}/></button>
+        <button className="btn ghost sm" disabled={busy||st==="dispatched"} title={"Analyse again with "+pipelineName(laneOf(f),f)} aria-label="Analyse again" onClick={()=>onAgain(f)}><Again s={14}/></button>
       </div>
     </div>
     {open&&<div className="plate-wrap"><Plates data={wells} finished={!!netDone}/></div>}
@@ -486,7 +488,7 @@ function Computers({folders,cfg,host,limits,wells,waiting,onLog}){
           {c.net.map(({f,j})=>{const s=j.job==="network"&&wells[f.folder]?.summary;return(
             <div className="mach-j" key={j.path}>
               <div className="mach-d">{label(f)}</div>
-              <div className="hint-s">{pipelineName(laneOf(f))}</div>
+              <div className="hint-s">{pipelineName(laneOf(f),f)}</div>
               <div className="mach-p">{prettyProject(f.project)}</div>
               <div className="hint-s">{j.backfill?"Master Sheet":j.started_by?`started by ${j.started_by}`:""}
                 {j.started_at?` · running ${dur((Date.now()-Date.parse(j.started_at))/1e3)}`:""}</div>
@@ -563,9 +565,11 @@ function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onRe
 }
 
 /* ── Add recordings tab ───────────────────────────────────────────────── */
-const pipelineName=lane=>({standard:"MEA Orchestration",nextflow:"Nextflow",both:"MEA Orchestration + Nextflow"})[lane];
-const laneOf=f=>f.jobs[0]?.job==="nextflow"?"nextflow":"standard";
-function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane}){
+// A custom pipeline is named by its recipe: the date's own (f) or the one picked.
+const pipelineName=(lane,f,recipe)=>lane==="custom"?`Custom pipeline “${(recipe||f?.jobs?.find(j=>j.recipe)?.recipe)?.name||"?"}”`:
+  ({standard:"MEA Orchestration",nextflow:"Nextflow",both:"MEA Orchestration + Nextflow"})[lane];
+const laneOf=f=>f.jobs.length&&f.jobs.every(j=>j.job==="custom")?"custom":f.jobs[0]?.job==="nextflow"?"nextflow":"standard";
+function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane,goPipelines}){
   const watched=(projects||[]).filter(p=>p.exists!==false);
   const first=(watched.find(p=>!p.paused)||watched[0])?.path||"";
   const [dir,setDir]=useState(()=>recall("mea-add-dir")||first);
@@ -574,8 +578,15 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane}){
   const [sel,setSel]=useState({});
   const [again,setAgain]=useState(false);
   const [prio,setPrio]=useState(false);
-  const [lane,setLane]=useState(cfg.nextflow_enabled?initialLane:"standard");
+  // "standard", "nextflow", "both", or "recipe:<id>" for a saved custom pipeline.
+  const [pick,setPick]=useState(()=>initialLane?.startsWith("recipe:")?(cfg.custom_enabled?initialLane:"standard")
+    :cfg.nextflow_enabled?initialLane:"standard");
+  const lane=pick.startsWith("recipe:")?"custom":pick, recipeId=lane==="custom"?pick.slice(7):null;
   const nfOn=!!cfg?.nextflow_enabled, nfBad=(cfg?.nextflow_problems||[]).join(" ");
+  const cpOn=!!cfg?.custom_enabled, cpBad=(cfg?.custom_problems||[]).join(" ");
+  const [saved,setSaved]=useState([]);
+  useEffect(()=>{if(cpOn)api("/api/recipes").then(d=>setSaved(d.recipes||[])).catch(()=>{});},[cpOn]);
+  const recipe=saved.find(r=>r.id===recipeId);
   const [busy,setBusy]=useState(false);
   const [browse,setBrowse]=useState(false);
   const [checking,setChecking]=useState(false);
@@ -598,7 +609,8 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane}){
     if(!entries?.length){setChecking(false);return;}
     let cancelled=false;
     setChecking(true);
-    api("/api/queue/inspect",{method:"POST",body:JSON.stringify({folders:entries.map(x=>x.path),lane})})
+    if(lane==="custom"&&!recipe){setChecking(false);return;}
+    api("/api/queue/inspect",{method:"POST",body:JSON.stringify({folders:entries.map(x=>x.path),lane,recipe_id:recipeId})})
       .then(ins=>{
         if(cancelled)return;
         const rows=ins.folders||[];
@@ -608,7 +620,7 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane}){
       .catch(e=>{if(!cancelled)toast("Could not check earlier results",e.message,"error");})
       .finally(()=>{if(!cancelled)setChecking(false);});
     return()=>{cancelled=true;};
-  },[entries,lane,toast]);
+  },[entries,lane,recipeId,!!recipe,toast]);
   // Open where this person last looked, else the first watched project.
   const started=useRef(false);
   useEffect(()=>{const at=recall("mea-add-dir")||first;
@@ -627,23 +639,24 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane}){
   const chosenDone=chosen.filter(done).length;
   const eligible=p=>!info[p]||info[p].jobs?.length>0;
   const fresh=(entries||[]).filter(x=>eligible(x.path)&&!done(x.path)&&x.finished!==false);
-  const unavailable=lane!=="standard"&&(!nfOn||!!nfBad);
+  const unavailable=lane==="custom"?(!cpOn||!!cpBad||!recipe):lane!=="standard"&&(!nfOn||!!nfBad);
 
   const go=async()=>{
     if(unavailable||checking||busy)return;
     if(chosenDone&&again&&!(await ask({title:"Analyse again?",ok:"Analyse again",
-      body:`${chosenDone} of these dates were already analysed. ${lane==="nextflow"?"Nextflow keeps finished wells.":"This can replace MEA Orchestration results."}\n\n`+
+      body:`${chosenDone} of these dates were already analysed. ${lane==="nextflow"?"Nextflow keeps finished wells.":
+        lane==="custom"?"Wells with complete results of this pipeline are kept.":"This can replace MEA Orchestration results."}\n\n`+
         chosen.filter(done).map(p=>`${prettyDate(p.split("/").pop()).big} ${prettyDate(p.split("/").pop()).year}\n`+
           prevLines(p).map(l=>"  • "+l).join("\n")).join("\n\n")})))return;
     setBusy(true);
     try{
       const r=await api("/api/queue",{method:"POST",body:JSON.stringify({folders:chosen,rerun:again,priority:prio,
-        lane})});
+        lane,recipe_id:recipeId})});
       const n=new Set(r.queued.map(q=>q.path)).size;
       const sk=r.skipped||[];
       const nf=r.queued.some(q=>q.job==="nextflow"), own=r.queued.some(q=>q.job!=="nextflow");
       toast(`${n} date${n===1?"":"s"} added`+(prio?" as priority":"")+
-        " for "+pipelineName(nf?(own?"both":"nextflow"):"standard"),(prio?"They go ahead of every regular date still waiting. ":"They will be analysed in order. ")+"Follow them under Progress."+
+        " for "+(lane==="custom"?pipelineName("custom",null,recipe):pipelineName(nf?(own?"both":"nextflow"):"standard")),(prio?"They go ahead of every regular date still waiting. ":"They will be analysed in order. ")+"Follow them under Progress."+
         (sk.length?`\n\nNot added:\n`+sk.map(x=>`${x.path.split("/").pop()} ${x.job?jobName(x.job):""} — ${x.reason}`).join("\n"):""));
       setSel({});setPrio(false);onQueued();
     }catch(e){toast("Nothing was added",e.message,"error");}
@@ -654,17 +667,23 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane}){
     <div className="sec-h"><div className="sec-t">Add recordings</div>
       <div className="sec-d">Choose a project and tick the recording dates you want to analyse.</div></div>
     <div className="pipeline-choice">
-      {nfOn?<label title={nfBad||"Choose how to analyse the selected dates"}>Pipeline
-        <select className="sel" aria-label="Pipeline" value={lane} disabled={busy}
-          onChange={e=>{setLane(e.target.value);setAgain(false);}}>
+      {nfOn||cpOn?<label title={nfBad||"Choose how to analyse the selected dates"}>Pipeline
+        <select className="sel" aria-label="Pipeline" value={pick} disabled={busy}
+          onChange={e=>{if(e.target.value==="build"){goPipelines();return;}setPick(e.target.value);setAgain(false);}}>
           <option value="standard">MEA Orchestration</option>
-          <option value="nextflow" disabled={!!nfBad}>Nextflow</option>
-          <option value="both" disabled={!!nfBad}>Both pipelines</option>
+          {nfOn&&<option value="nextflow" disabled={!!nfBad}>Nextflow</option>}
+          {nfOn&&<option value="both" disabled={!!nfBad}>Both pipelines</option>}
+          {cpOn&&<optgroup label="Custom pipelines">
+            {saved.map(r=><option key={r.id} value={"recipe:"+r.id} disabled={!!cpBad}>{r.name}</option>)}
+            {recipeId&&!recipe&&<option value={pick}>Loading…</option>}
+            <option value="build">Build a new pipeline…</option></optgroup>}
         </select></label>:<b>MEA Orchestration</b>}
       <span className="hint">{lane==="standard"?"Network analysis and activity scans follow the lab settings.":
         lane==="nextflow"?"Sort spikes in Network recordings with KiloSort. Allow several hours per well.":
+        lane==="custom"?(recipe?`${recipe.summary}. One cluster job per well; results in their own folder.`:""):
         "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."}</span>
-      {nfOn&&nfBad&&<span role="status">Nextflow is unavailable. {nfBad}</span>}
+      {nfOn&&nfBad&&lane!=="custom"&&<span role="status">Nextflow is unavailable. {nfBad}</span>}
+      {lane==="custom"&&cpBad&&<span role="status">Custom pipelines are unavailable. {cpBad}</span>}
     </div>
     <div className="card" style={{marginBottom:18}}><div className="card-b" style={{display:"flex",gap:12,alignItems:"center",flexWrap:"wrap"}}>
       <Folder s={18}/><div style={{flex:"1 1 220px",minWidth:0}}>
@@ -709,7 +728,7 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane}){
                       :x.finished===false?<span className="t-tag copy">copying</span>:null}
                     <div className="t-date">{dt.big}</div>
                     <div className="t-code">{dt.year} · {x.name}</div>
-                    <div className="t-what">{jobs||(lane==="nextflow"&&info[x.path]?"No Network recording":info[x.path]?.note)||" "}</div>
+                    <div className="t-what">{jobs||(lane!=="standard"&&info[x.path]?"No Network recording":info[x.path]?.note)||" "}</div>
                     {fl&&fl.by&&<div className="t-who">started by {fl.by}</div>}
                     {!fl&&who&&<div className="t-who">by {who}</div>}
                     {!fl&&!dn&&gone(x.path)&&<div className="t-who">earlier results were deleted</div>}
@@ -728,15 +747,135 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane}){
             {prevLines(p).map((l,i)=><div key={i} className="mono-s">{l}</div>)}</div>)}
           <label style={{display:"flex",gap:8,alignItems:"center",marginTop:6,fontSize:13,cursor:"pointer"}}>
             <input type="checkbox" checked={again} onChange={e=>setAgain(e.target.checked)}/>
-            {lane==="nextflow"?"Check for missing wells again. Finished wells are kept.":"Run MEA Orchestration again for completed dates"}</label></div>}
+            {lane==="nextflow"||lane==="custom"?"Check for missing wells again. Finished wells are kept.":"Run MEA Orchestration again for completed dates"}</label></div>}
       </div>
-      <b>{pipelineName(lane)}</b>
+      <b>{pipelineName(lane,null,recipe)}</b>
       <label className="prio-pick" title="Priority dates are analysed before every regular date still waiting. Nothing already running is stopped.">
         <input type="checkbox" checked={prio} onChange={e=>setPrio(e.target.checked)}/> Priority — before the dates already waiting</label>
       <button className="btn lite" disabled={busy||checking||unavailable||chosen.some(p=>!eligible(p))} onClick={go}>
         {busy?<span className="spin"/>:<Play s={12}/>} Analyse {chosen.length} date{chosen.length===1?"":"s"}</button>
     </div>}
   </div>);
+}
+
+/* ── Pipelines tab: custom pipelines from both pipelines' steps ───────── */
+const PIPE={standard:"MEA Orchestration",nextflow:"Nextflow"};
+// One chip per step, coloured by the pipeline that does it.
+function StepChain({steps,catalog}){
+  return <div className="chain" role="list">{(catalog||[]).map(s=>{
+    const o=s.options.find(x=>x.id===steps?.[s.key]);
+    return <span key={s.key} role="listitem" className={"link "+(o?.pipeline||"skip")} title={`${s.title}: ${o?o.label:"?"}`}>
+      <span className="link-k">{s.title}</span><span className="link-v">{o?.pipeline?PIPE[o.pipeline]:"Skipped"}</span></span>;})}</div>;
+}
+function StepSetting({spec,value,onChange}){
+  const v=value===undefined?spec.default:value, id="st-"+spec.key;
+  if(spec.type==="bool")return <Switch id={id} checked={!!v} onChange={onChange} label={spec.label} hint={spec.hint}/>;
+  return <div className="f"><label className="f-l" htmlFor={id}>{spec.label}</label>
+    {spec.type==="choice"
+      ?<select id={id} className="sel" value={v??""} onChange={e=>onChange(e.target.value)}>
+        {spec.choices.map(([k,l])=><option key={k} value={k}>{l}{k===spec.default?" (default)":""}</option>)}</select>
+      :<input id={id} className="inp tnum" type="number" min={spec.min} max={spec.max} step="1000"
+              placeholder={spec.default==null?"Automatic":String(spec.default)} value={v??""}
+              onChange={e=>onChange(e.target.value===""?(spec.default==null?null:""):Number(e.target.value))}/>}
+    {spec.hint&&<span className="hint-s">{spec.hint}</span>}</div>;
+}
+const planLine=p=>!p?"":[p.convert&&"Nextflow converts each well to NWB",
+  p.stages.length&&`Nextflow runs ${p.all_stages?"every stage":p.stages.join(", ")}`,
+  Object.keys(p.standard).length&&`MEA Orchestration runs ${Object.keys(p.standard).join(", ")}`+
+    (p.stages.length||p.convert?" on what Nextflow handed over":"")].filter(Boolean).join(", then ")+".";
+function PipelineBuilder({start,catalog,defaults,toast,onSaved,onCancel}){
+  const [name,setName]=useState(start?.name||"");
+  const [steps,setSteps]=useState(()=>({...defaults,...(start?.steps||{})}));
+  const [settings,setSettings]=useState(()=>start?.settings||{});
+  const [check,setCheck]=useState(null);
+  const [busy,setBusy]=useState(false);
+  useEffect(()=>{let gone=false;
+    api("/api/recipes/check",{method:"POST",body:JSON.stringify({steps})})
+      .then(r=>{if(!gone)setCheck(r);}).catch(e=>{if(!gone)toast("Could not check the pipeline",e.message,"error");});
+    return()=>{gone=true;};},[steps,toast]);
+  const rows=check?.steps||catalog;
+  const ok=!!check&&!check.problems.length&&!!name.trim();
+  const setVal=(block,k,v)=>setSettings(s=>({...s,[block]:{...(s[block]||{}),[k]:v}}));
+  const save=async()=>{setBusy(true);
+    try{const r=await api(start?.id?`/api/recipes/${start.id}`:"/api/recipes",
+        {method:start?.id?"PUT":"POST",body:JSON.stringify({name,steps,settings})});
+      toast("Pipeline saved",`${r.recipe.name}: ${r.recipe.summary}`);onSaved(r.recipe);}
+    catch(e){toast("Not saved",e.message,"error");}finally{setBusy(false);}};
+  return <div className="card"><div className="card-b">
+    <div className="f" style={{maxWidth:420}}><label className="f-l" htmlFor="pl-name">Name</label>
+      <input id="pl-name" className="inp" value={name} maxLength={60} placeholder="e.g. Nextflow sorting, standard bursts"
+             onChange={e=>setName(e.target.value)}/></div>
+    <ol className="steps">{rows.map((s,i)=>{
+      const chosen=s.options.find(o=>o.id===steps[s.key]);
+      const block=`${s.key}.${steps[s.key]}`;
+      const blocked=s.options.filter(o=>!o.ok&&o.why&&!o.why.startsWith("Change "));
+      return <li key={s.key} className="step" data-ok={s.ok}>
+        <div className="step-h"><span className="step-n">{i+1}</span><span className="step-t">{s.title}</span></div>
+        <div className="seg" role="radiogroup" aria-label={s.title}>
+          {s.options.map(o=><button key={o.id} type="button" role="radio" aria-checked={steps[s.key]===o.id}
+              className={"seg-o "+(o.pipeline||"skip")} disabled={!o.ok&&steps[s.key]!==o.id}
+              title={o.ok?o.about:o.why} onClick={()=>setSteps(x=>({...x,[s.key]:o.id}))}>
+            <span className="seg-p">{o.pipeline?PIPE[o.pipeline]:"Skip"}</span>
+            <span className="seg-l">{o.label}{o.gpu?" · GPU":""}</span></button>)}
+        </div>
+        {chosen&&(s.ok?<div className="hint-s">{chosen.about}</div>:<div className="step-why" role="alert">{s.why}</div>)}
+        {s.ok&&blocked.length>0&&<div className="hint-s step-not">{blocked.map(o=>`${o.label}: ${o.why}`).join(" ")}</div>}
+        {s.ok&&chosen?.settings?.length>0&&<details className="adv step-adv">
+          <summary><span className="chev"><Chev s={13}/></span>Advanced settings</summary>
+          <div className="row2" style={{marginTop:8}}>{chosen.settings.map(sp=>
+            <StepSetting key={sp.key} spec={sp} value={settings[block]?.[sp.key]} onChange={v=>setVal(block,sp.key,v)}/>)}</div>
+        </details>}
+      </li>;})}</ol>
+    {check&&(check.problems.length?<Callout kind="amber" icon={<Alert s={17}/>}>This pipeline cannot run yet. {check.problems[0]}</Callout>
+      :<Callout kind="green" icon={<Check s={17}/>}>{planLine(check.plan)} One cluster job per well on labtower1 or labtower2
+        {check.plan.gpu?", with its graphics card":""}. Results go to their own folder, never into MEA Orchestration’s or Nextflow’s.</Callout>)}
+    {start?.id&&<p className="hint-s">Dates already added keep the steps they were added with; results of the earlier version stay in their own folder.</p>}
+    <div style={{display:"flex",gap:10,marginTop:14,flexWrap:"wrap"}}>
+      <button className="btn ink" disabled={!ok||busy} onClick={save}>{busy?<span className="spin"/>:<Check s={14}/>} Save pipeline</button>
+      <button className="btn ghost" onClick={onCancel}>Cancel</button>
+      {!name.trim()&&<span className="hint" style={{alignSelf:"center"}}>Give it a name to save it.</span>}
+    </div>
+  </div></div>;
+}
+function Pipelines({cfg,toast,ask,goAdd}){
+  const [data,setData]=useState(null);
+  const [edit,setEdit]=useState(null);       // null: the list; {}: a new pipeline; a recipe: changing it
+  const load=useCallback(()=>api("/api/recipes").then(setData)
+    .catch(e=>toast("Could not load the pipelines",e.message,"error")),[toast]);
+  useEffect(()=>{load();},[load]);
+  const remove=async r=>{
+    if(!(await ask({title:`Remove “${r.name}”?`,danger:true,ok:"Remove",
+      body:"It is taken off the list. Results it already made stay where they are, and dates already added with it carry on."})))return;
+    try{await api(`/api/recipes/${r.id}`,{method:"DELETE"});toast("Pipeline removed",r.name);load();}
+    catch(e){toast("Not removed",e.message,"error");}};
+  const off=!cfg.custom_enabled, bad=(cfg.custom_problems||[]).join(" ");
+  return <div className="rise">
+    <div className="sec-h"><div className="sec-t">Pipelines</div>
+      <div className="sec-d">Build a pipeline from MEA Orchestration’s and Nextflow’s steps, save it, and pick it under Add recordings.</div></div>
+    {off?<div style={{marginBottom:14}}><Callout kind="amber" icon={<Alert s={17}/>}>Custom pipelines are switched off. Turn them on under Settings → Where analyses run.</Callout></div>
+      :bad&&<div style={{marginBottom:14}}><Callout kind="amber" icon={<Alert s={17}/>}>{bad}</Callout></div>}
+    {!data?<div className="skel" style={{height:180}}/>
+      :edit?<PipelineBuilder start={edit} catalog={data.steps} defaults={data.default_steps} toast={toast}
+                             onSaved={()=>{setEdit(null);load();}} onCancel={()=>setEdit(null)}/>
+      :<>
+        <button className="btn ink" style={{marginBottom:14}} onClick={()=>setEdit({})}>New pipeline</button>
+        {!data.import_ready&&<p className="hint-s" style={{marginTop:0}}>For now Nextflow’s steps come first and MEA Orchestration’s after them:
+          Nextflow cannot take MEA Orchestration’s results until the Nextflow pipeline has an import step.</p>}
+        {data.recipes.length===0?<div className="empty"><div className="empty-t">No pipelines saved yet.</div>
+            <div className="empty-d">Start one with New pipeline.</div></div>
+          :<div className="pipes">{data.recipes.map(r=><div key={r.id} className="card"><div className="card-b">
+            <div className="pipes-h"><b>{r.name}</b>
+              <span className="hint-s">by {r.updated_by||r.created_by||"someone"} · {whenStarted(r.updated_at)}</span></div>
+            <StepChain steps={r.steps} catalog={data.steps}/>
+            <div className="hint-s" style={{margin:"8px 0 12px"}}>Results folder <span className="mono">{r.folder}</span></div>
+            <div className="acts" style={{justifyContent:"flex-start"}}>
+              <button className="btn sm ink" disabled={off} onClick={()=>goAdd("recipe:"+r.id)}><Play s={11}/> Use for dates</button>
+              <button className="btn sm" onClick={()=>setEdit(r)}>Change</button>
+              <button className="btn sm" onClick={()=>setEdit({name:`${r.name} (copy)`,steps:r.steps,settings:r.settings})}>Copy</button>
+              <button className="btn sm ghost" onClick={()=>remove(r)}>Remove</button>
+            </div></div></div>)}</div>}
+      </>}
+  </div>;
 }
 
 /* ── Reports tab ────────────────────────────────────────────────────── */
@@ -1086,6 +1225,18 @@ function ClusterSettings({cfg,setT,shared,toast,sorting}){
             {cfg.nextflow_enabled&&(cfg.nextflow_problems||[]).length>0&&<div style={{marginTop:10}}>
               <Callout kind="amber" icon={<Alert s={17}/>}>{cfg.nextflow_problems.join(" ")}</Callout></div>}
           </div>
+          {"custom_enabled" in cfg&&<div style={{marginTop:22}}>
+            <Switch id="cp" checked={!!cfg.custom_enabled} onChange={v=>setT("custom_enabled",v)}
+                    label="Offer custom pipelines for dates added by hand"
+                    hint="People build pipelines from MEA Orchestration’s and Nextflow’s steps on the Pipelines page. One cluster job per well on labtower1 and labtower2."/>
+            {cfg.custom_enabled&&<div className="row2" style={{marginTop:10}}>
+              <div className="f"><label className="f-l" htmlFor="cl-cpout">Custom pipelines’ results folder</label>
+                <input id="cl-cpout" className="inp mono" value={cfg.custom_output_dir||""} onChange={e=>setT("custom_output_dir",e.target.value)}/>
+                <span className="hint-s">Each date in &lt;project&gt;/&lt;date&gt;/&lt;pipeline&gt;/: one folder per well, with the steps and settings it ran with.</span></div>
+            </div>}
+            {cfg.custom_enabled&&(cfg.custom_problems||[]).length>0&&<div style={{marginTop:10}}>
+              <Callout kind="amber" icon={<Alert s={17}/>}>{cfg.custom_problems.join(" ")}</Callout></div>}
+          </div>}
         </>}
       </div></div>
     </div>);
@@ -1283,7 +1434,7 @@ const RUN_SAY={done:["Done","ok"],failed:["Failed","bad"],interrupted:["Interrup
   preempted:["Paused for someone's date","wait"],running:["Analysing","run"],
   dispatched:["Starting","queue"],queued:["In line","queue"],detected:["Found (test mode)","wait"]};
 const runSay=st=>RUN_SAY[st]||[st||"—","wait"];
-const jobName=j=>j==="nextflow"?"Nextflow":"MEA Orchestration · "+(j==="activity"?"Activity scan":"Network analysis");
+const jobName=j=>j==="nextflow"?"Nextflow":j==="custom"?"Custom pipeline":"MEA Orchestration · "+(j==="activity"?"Activity scan":"Network analysis");
 // The watcher's once-a-minute "still running" note; not a step.
 const HEARTBEAT=/^running .+ · last log output .+ ago$/;
 const goRun=id=>{if(id)location.hash="run/"+id;};
@@ -1716,6 +1867,8 @@ function PipelineStart({cfg,choose,goReports}){
     </div>
     {on&&(problem?<p role="status">Nextflow is unavailable. {problem}</p>:
       <button className="btn ghost both" onClick={()=>choose("both")}>Use both pipelines <Chev/></button>)}
+    {cfg.custom_enabled&&<button className="btn ghost both" onClick={()=>choose("build")}>
+      Build your own pipeline from both <Chev/></button>}
   </section>;
 }
 
@@ -1813,6 +1966,17 @@ function Audit(){
 }
 
 /* ── Run detail ───────────────────────────────────────────────────────── */
+// A custom pipeline's run: each step and who did it, and the settings it ran with.
+function RecipeRan({recipe,output}){
+  const [catalog,setCatalog]=useState(null);
+  useEffect(()=>{api("/api/recipes").then(d=>setCatalog(d.steps)).catch(()=>{});},[]);
+  const set=Object.entries(recipe.settings||{}).flatMap(([b,v])=>Object.entries(v).map(([k,x])=>`${b} ${k}=${x??"automatic"}`));
+  return <dl className="kv"><dt>Pipeline</dt><dd>Custom pipeline “{recipe.name}”</dd>
+    <dt>Steps</dt><dd>{catalog?<StepChain steps={recipe.steps} catalog={catalog}/>:recipe.summary}</dd>
+    <dt>Settings</dt><dd className="mono">{set.join(" · ")||"defaults"}</dd>
+    <dt>Results</dt><dd className="mono">{output?`${output}/${recipe.folder}`:"See the log"}</dd></dl>;
+}
+
 function RunDetail({id,onLog,onBack}){
   const [d,setD]=useState(null);
   const [err,setErr]=useState("");
@@ -1920,7 +2084,8 @@ function RunDetail({id,onLog,onBack}){
     <div className="sec">
       <div className="sec-h"><div className="sec-t">Settings it ran with</div></div>
       <div className="card"><div className="card-b">
-        {d.job==="nextflow"?<dl className="kv"><dt>Pipeline</dt><dd>Nextflow</dd>
+        {d.job==="custom"&&st.recipe?<RecipeRan recipe={st.recipe} output={d.output_dir}/>
+          :d.job==="nextflow"?<dl className="kv"><dt>Pipeline</dt><dd>Nextflow</dd>
           <dt>Spike sorting</dt><dd>KiloSort 4{st.nextflow_ks4_batch_size?" · batch size "+st.nextflow_ks4_batch_size:""}</dd>
           <dt>Results</dt><dd className="mono">{d.output_dir||"See the log"}</dd></dl>
           :Object.keys(st).length===0?<div className="hint">Not recorded for this run (it happened before history was kept).</div>:
@@ -1944,7 +2109,7 @@ function App({user,onSignOut}){
   const [cfg,setCfg]=useState(null);
   const [status,setStatus]=useState(null);
   const [fatal,setFatal]=useState("");
-  const VIEWS=["dashboard","progress","add","reports","old","settings"];
+  const VIEWS=["dashboard","progress","add","pipelines","reports","old","settings"];
   const [tab,setTab]=useState(()=>{const h=location.hash.slice(1);
     if(VIEWS.includes(h))return h;
     try{const t=localStorage.getItem("mea-tab");return VIEWS.includes(t)?t:"dashboard";}catch(e){return"dashboard";}});
@@ -2056,7 +2221,8 @@ function App({user,onSignOut}){
       <div className="skel" style={{height:96,marginTop:30}}/><div className="skel" style={{height:260,marginTop:20}}/></div>);
 
   const runs=status?.runs||[];
-  const active=(status?.active_jobs?.network||0)+(status?.active_jobs?.activity||0)+(status?.active_jobs?.nextflow||0);
+  const active=(status?.active_jobs?.network||0)+(status?.active_jobs?.activity||0)+(status?.active_jobs?.nextflow||0)
+    +(status?.active_jobs?.custom||0);
   const watching=!!status?.running;
   const projects=status?.projects||cfg.watch_dirs||[];
   const watchingN=projects.filter(p=>!p.paused).length;
@@ -2087,6 +2253,7 @@ function App({user,onSignOut}){
       slurm_hours:Number(cfg.slurm_hours)||24,slurm_max_jobs:Number(cfg.slurm_max_jobs)||1,slurm_gpu_node:cfg.slurm_gpu_node||""}:{}),
     ...("nextflow_enabled" in cfg?{nextflow_enabled:!!cfg.nextflow_enabled,nextflow_output_dir:cfg.nextflow_output_dir||"",
       nextflow_max_jobs:Number(cfg.nextflow_max_jobs)||1}:{}),
+    ...("custom_enabled" in cfg?{custom_enabled:!!cfg.custom_enabled,custom_output_dir:cfg.custom_output_dir||""}:{}),
   });
   const run_=async(fn,ok,m)=>{setBusy(true);try{await fn();if(ok)toast(ok,m);refresh(true);}
     catch(e){toast("That didn’t work",e.message,"error");}finally{setBusy(false);}};
@@ -2123,7 +2290,7 @@ function App({user,onSignOut}){
   const onHold=async f=>{
     const dt=prettyDate(f.date), running=f.jobs.some(j=>j.status==="running");
     const paths=f.jobs.filter(j=>HOLDABLE.includes(j.status)).map(j=>j.path);
-    if(!(await ask({title:`Put ${dt.big} on hold? · ${pipelineName(laneOf(f))}`,danger:running,ok:running?"Stop and hold":"Put on hold",
+    if(!(await ask({title:`Put ${dt.big} on hold? · ${pipelineName(laneOf(f),f)}`,danger:running,ok:running?"Stop and hold":"Put on hold",
       body:running?"Its analysis is running and will be stopped now. Wells that already finished keep their results, "+
         "so resuming it later repeats only the well that was in progress.":
         "It will be taken off the queue and kept for later. Nothing is deleted. Press Resume on it when you want it analysed."})))return;
@@ -2134,8 +2301,10 @@ function App({user,onSignOut}){
     const paths=f.jobs.filter(j=>j.line_position).map(j=>j.path);
     run_(()=>api("/api/runs/priority",{method:"POST",body:JSON.stringify({paths,priority:on})}),
       on?"Priority":"Regular",on?`${dt.big} goes ahead of every regular date still waiting.`:`${dt.big} is back in the regular line.`);};
+  // A custom pipeline carries on with the recipe the date was added with.
+  const sameRecipe=f=>laneOf(f)==="custom"?{recipe_id:f.jobs[0].recipe?.id,keep_recipe:true}:{};
   const onResume=f=>{const dt=prettyDate(f.date);
-    run_(()=>api("/api/queue",{method:"POST",body:JSON.stringify({folders:[f.folder],lane:laneOf(f)})}),
+    run_(()=>api("/api/queue",{method:"POST",body:JSON.stringify({folders:[f.folder],lane:laneOf(f),...sameRecipe(f)})}),
       "Resumed",`${dt.big} is back in the queue.`);};
   const holdable=runs.filter(r=>HOLDABLE.includes(r.status));
   const resetQueue=async()=>{
@@ -2167,11 +2336,13 @@ function App({user,onSignOut}){
     setLog(l);loadLog(l);};
   const onAgain=async f=>{
     const dt=prettyDate(f.date);
-    if(laneOf(f)==="nextflow"){
-      if(await ask({title:"Finish this date with Nextflow?",ok:"Finish the rest",
-        body:"Nextflow keeps finished wells and runs only the ones without complete results."}))
-        run_(()=>api("/api/queue",{method:"POST",body:JSON.stringify({folders:[f.folder],lane:"nextflow",rerun:true})}),
-          "Added again","Nextflow will check for missing wells.");
+    if(laneOf(f)==="nextflow"||laneOf(f)==="custom"){
+      const name=pipelineName(laneOf(f),f);
+      if(await ask({title:`Finish this date with ${name}?`,ok:"Finish the rest",
+        body:`${laneOf(f)==="custom"?"It runs with the steps and settings it was added with. ":""}`+
+          "Finished wells are kept; only the ones without complete results run."}))
+        run_(()=>api("/api/queue",{method:"POST",body:JSON.stringify({folders:[f.folder],lane:laneOf(f),rerun:true,...sameRecipe(f)})}),
+          "Added again",`${name} will check for missing wells.`);
       return;
     }
     const choice=await ask({title:`Analyse ${dt.big} again with MEA Orchestration?`,ok:"Finish the rest",alt:"Redo every well",
@@ -2189,7 +2360,9 @@ function App({user,onSignOut}){
 
   const openLogPath=(path,title)=>{const l={path,title,lines:[]};setLog(l);loadLog(l);};
   const pickTab=(k,lane="standard")=>{setInitialLane(lane);setRunId(null);setTab(k);history.pushState({lane},"","#"+k);};
-  const TABS=[["dashboard","Dashboard"],["progress","Progress",folders.length],["add","Add recordings"],["reports","Reports",Object.keys(reports).length],["old","Master Sheet"],["settings","Settings"]];
+  const TABS=[["dashboard","Dashboard"],["progress","Progress",folders.length],["add","Add recordings"],
+    ...(cfg.custom_enabled?[["pipelines","Pipelines"]]:[]),
+    ["reports","Reports",Object.keys(reports).length],["old","Master Sheet"],["settings","Settings"]];
   return (<FirstLookCtx.Provider value={firstLook}>
     <div className="wrap">
       <h1 className="sr">MEA Bench — analysis control</h1>
@@ -2226,7 +2399,7 @@ function App({user,onSignOut}){
       <div className="tabline"/>
 
       {runId&&<RunDetail id={runId} onLog={openLogPath} onBack={()=>{location.hash=tab;}}/>}
-      {!runId&&tab==="dashboard"&&<Dashboard user={user} toast={toast} cfg={cfg} choose={lane=>pickTab("add",lane)}
+      {!runId&&tab==="dashboard"&&<Dashboard user={user} toast={toast} cfg={cfg} choose={lane=>pickTab(lane==="build"?"pipelines":"add",lane)}
         goReports={()=>pickTab("reports")} goProgress={()=>pickTab("progress")} goSettings={()=>pickTab("settings")} goMaster={()=>pickTab("old")}/>}
       {!runId&&tab==="progress"&&<>
         <div className="tally rise" style={{"--i":1}}>
@@ -2244,7 +2417,9 @@ function App({user,onSignOut}){
                   onPriority={onPriority} feed={feed} goAdd={()=>pickTab("add")}
                   cfg={cfg} host={status?.host} limits={status?.limits}/>
       </>}
-      {!runId&&tab==="add"&&<AddRecordings initialLane={initialLane} projects={projects} cfg={cfg} toast={toast} ask={ask} onQueued={()=>{refresh(true);pickTab("progress");}}/>}
+      {!runId&&tab==="add"&&<AddRecordings initialLane={initialLane} projects={projects} cfg={cfg} toast={toast} ask={ask} onQueued={()=>{refresh(true);pickTab("progress");}}
+                                           goPipelines={()=>pickTab("pipelines")}/>}
+      {!runId&&tab==="pipelines"&&<Pipelines cfg={cfg} toast={toast} ask={ask} goAdd={l=>pickTab("add",l)}/>}
       {!runId&&tab==="reports"&&<AiReport cfg={cfg} reports={reports} toast={toast}/>}
       {!runId&&tab==="old"&&<OldProjects user={user} toast={toast} goSettings={()=>setTab("settings")} reports={reports}
                                               host={status?.host}/>}

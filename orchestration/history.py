@@ -162,6 +162,9 @@ class RunHistory:
                 snap = self._settings_snapshot(folder)
             except TypeError:               # a snapshot that takes no folder
                 snap = self._settings_snapshot()
+            if entry.get("recipe"):
+                # A custom pipeline ran with its recipe as it was when queued.
+                snap = {**snap, "recipe": entry["recipe"]}
             settings = json.dumps(snap)
         except Exception:  # noqa: BLE001
             settings = "{}"
