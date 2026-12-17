@@ -39,9 +39,12 @@ of picking the pipeline for each step can run
   (its NWB file, or the cleaned recording, sorting or analyzer of its last
   sealed bundle) with SpikeInterface.
 - Nextflow after MEA Orchestration's step 1: Nextflow's dispatcher reads
-  MEA-Analysis's reading of the well (saved as a SpikeInterface folder) with
-  its own SpikeInterface loader (`custom_lane.RAW_DISPATCH`). Nothing in the
-  Nextflow pipeline changes for this, so it needs no import step.
+  MEA-Analysis's reading of the well (saved as a raw binary file with its
+  probe; her dispatch check refuses SpikeInterface folder files) with its own
+  SpikeInterface loader (`custom_lane.RAW_DISPATCH`). No import step; her
+  results collector needed one fix for such a recording (it re-pointed
+  `file_path` and `folder_path` but not a binary recording's `file_paths`),
+  on the fork branch with the imports.
 - Nextflow after MEA Orchestration's later steps: Nextflow's stages pass
   **sealed bundles** and take only their own (each bundle carries every
   earlier stage's completion records, history and fingerprints, checked
