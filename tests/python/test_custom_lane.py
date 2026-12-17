@@ -28,6 +28,8 @@ def opt(name):
     return a[a.index(name) + 1] if name in a else None
 with open(os.environ["FAKE_NF_CALLS"], "a") as fh:
     fh.write(json.dumps(a) + "\n")
+    if opt("--params_file"):
+        fh.write(json.dumps({"params": json.loads(Path(opt("--params_file")).read_text())}) + "\n")
 if any(x.endswith("main_conversion.nf") for x in a):
     conv = json.loads(Path(opt("-params-file")).read_text())
     units = [b["metadata"]["unit_id"] for b in json.loads(Path(conv["unit_bindings_file"]).read_text())]
@@ -46,7 +48,11 @@ with open(os.environ["FAKE_NF_CALLS"], "a") as fh:
 if stage.startswith("import_"):
     for row in rows:
         assert Path(row["import"]).is_dir(), row       # the outside result is there
-    stage = {"import_prepared": "preprocessing", "import_sorted": "sorting"}[stage]
+        with open(os.environ["FAKE_NF_CALLS"], "a") as fh:
+            fh.write(json.dumps({"imported": stage, "files": sorted(
+                str(f.relative_to(row["import"])) for f in Path(row["import"]).rglob("*") if f.is_file())}) + "\n")
+    stage = {"import_prepared": "preprocessing", "import_sorted": "sorting", "import_analyzed": "analysis",
+             "import_reported": "reporting"}[stage]
 if os.environ.get("FAKE_NF_FAIL_STAGE") == stage:
     print("ERROR ~ stage failed", flush=True)
     sys.exit(1)
@@ -100,6 +106,7 @@ class MEAPipeline:
             fh.write(json.dumps({"call": call, **kw}) + "\n")
 
     def _load_recording_file(self):
+        self.log("read", file=str(self.file_path))
         return si.Obj("maxwell", self.file_path)
 
     def _write_processing_info(self, **kw):
@@ -133,13 +140,25 @@ class MEAPipeline:
 
     def run_analyzer(self):
         self.log("analyzer", sorting=self.sorting.what, recording=self.recording.what)
-        self.analyzer = si.Obj("standard_analyzer", "")
+        folder = self.output_dir / "analyzer_output"
+        folder.mkdir()
+        (folder / "sorting_analyzer.json").write_text("{}")
+        self.analyzer = si.Obj("standard_analyzer", folder)
+
+    def _apply_curation_logic(self, metrics, thresholds):
+        self.log("curation", thresholds=thresholds)
+        return si.Table(metrics.index[1:]), si.Table([metrics.index[0]])
+
+    def _remove_duplicate_units(self, metrics, log, thresholds):
+        self.log("duplicates")
+        return si.Table(metrics.index[1:]), log
 
     def generate_reports(self, thresholds=None, no_curation=False, export_phy=False, **kw):
         if os.environ.get("FAKE_STD_FAIL"):
             raise RuntimeError("reports failed")
         self.log("reports", analyzer=self.analyzer.what, no_curation=no_curation, **kw)
         (self.output_dir / "network_results.json").write_text("{}")
+        (self.output_dir / "spike_times.npy").write_bytes(b"t" * 20)
 
     def cleanup(self):
         self.log("cleanup")
@@ -149,10 +168,30 @@ FAKE_SI = r'''
 from pathlib import Path
 
 
+class Table:
+    def __init__(self, index):
+        self.index = list(index)
+
+    def get_data(self):
+        return self
+
+
+class Kind:
+    def __init__(self, kind):
+        self.kind = kind
+
+
 class Obj:
     def __init__(self, what, path):
         self.what, self.path = what, str(path)
+        self.folder = self.path
         self.extensions = {"quality_metrics"}
+
+    def get_dtype(self):
+        return Kind("u" if self.what == "maxwell" else "i")
+
+    def get_extension(self, name):
+        return Table([1, 2, 3])
 
     def get_num_channels(self):
         return 4
@@ -189,6 +228,10 @@ class Obj:
     @property
     def sorting(self):
         return Obj("nf_sorting_of_analyzer", self.path)
+
+
+def unsigned_to_signed(rec):
+    return Obj("signed " + rec.what, rec.path)
 
 
 def load(path, base_folder=None):
@@ -298,10 +341,10 @@ class CustomJobTest(unittest.TestCase):
         p = self.run_job(script)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         calls = self.nf_calls()
-        stages = [c["stage"] for c in calls if isinstance(c, dict)]
+        stages = [c["stage"] for c in calls if isinstance(c, dict) and "stage" in c]
         self.assertEqual(stages, ["preprocessing", "sorting"])
         # Sorting took the bundle preprocessing published.
-        sorting = next(c for c in calls if isinstance(c, dict) and c["stage"] == "sorting")
+        sorting = next(c for c in calls if isinstance(c, dict) and c.get("stage") == "sorting")
         self.assertTrue(sorting["rows"][0]["input"].endswith(f"preprocessing/bundles/{self.UNIT}.prepared"))
         self.assertEqual(sorting["rows"][0]["metadata"], {"unit_id": self.UNIT})
         args = next(c for c in calls if isinstance(c, list) and "--stage" in c and "sorting" in c)
@@ -347,9 +390,9 @@ class CustomJobTest(unittest.TestCase):
         self.assertEqual(self.nf_calls(), [])
         res = self.results(out, r)
         std = self.std_calls(res)
-        self.assertEqual([c["call"] for c in std], ["init", "processing_info", "run_preprocessing",
+        self.assertEqual([c["call"] for c in std], ["init", "processing_info", "read", "run_preprocessing",
                                                     "spike_detection", "burst_analysis", "cleanup"])
-        self.assertEqual(std[2]["source"], "maxwell")
+        self.assertEqual(next(c for c in std if c["call"] == "run_preprocessing")["source"], "maxwell")
         self.assertTrue(std[0]["file"].endswith("/P/260901/M07037/Network/000011/data.raw.h5"),
                         "named as MEA-Analysis names a date's results")
         self.assertFalse((res / "nextflow").exists())
@@ -361,7 +404,7 @@ class CustomJobTest(unittest.TestCase):
         out, script = self.job(r)
         p = self.run_job(script)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertEqual([c for c in self.nf_calls() if isinstance(c, dict)], [], "conversion only")
+        self.assertEqual([c for c in self.nf_calls() if isinstance(c, dict) and "stage" in c], [], "conversion only")
         res = self.results(out, r)
         std = self.std_calls(res)
         self.assertEqual(std[2]["source"], "nwb")
@@ -375,7 +418,7 @@ class CustomJobTest(unittest.TestCase):
         out, script = self.job(r)
         p = self.run_job(script)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertEqual([c["stage"] for c in self.nf_calls() if isinstance(c, dict)], ["all"])
+        self.assertEqual([c["stage"] for c in self.nf_calls() if isinstance(c, dict) and "stage" in c], ["all"])
         res = self.results(out, r)
         self.assertTrue((res / "nextflow" / f"{self.UNIT}.exported" / "bundle.json").is_file())
         self.assertFalse((res / "standard").exists())
@@ -439,16 +482,20 @@ class CustomJobTest(unittest.TestCase):
         out, script = self.job(r)
         p = self.run_job(script)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        calls = [c for c in self.nf_calls() if isinstance(c, dict)]
+        calls = [c for c in self.nf_calls() if isinstance(c, dict) and "stage" in c]
         self.assertEqual([c["stage"] for c in calls], ["import_prepared", "sorting", "analysis"])
         imp = calls[0]
-        self.assertTrue(imp["rows"][0]["input"].endswith(f"/units/{self.UNIT}"), "from Nextflow's own dispatch")
+        self.assertTrue(imp["rows"][0]["input"].endswith("/outside/raw"), "from MEA-Analysis's reading of the well")
+        self.assertEqual(imp["rows"][0]["metadata"]["recording_read_by"], "MEA Orchestration (MEA-Analysis)")
+        self.assertFalse(any(isinstance(c, list) and any(x.endswith("main_conversion.nf") for x in c)
+                             for c in self.nf_calls()), "no NWB conversion")
         self.assertTrue(imp["rows"][0]["import"].endswith("/outside/recording"))
         self.assertEqual(imp["producer"], "MEA Orchestration (MEA-Analysis)")
         self.assertTrue(calls[1]["rows"][0]["input"].endswith(f"preprocessing/bundles/{self.UNIT}.prepared"))
         res = self.results(out, r)
         first = self.std_calls(res)
-        self.assertEqual(first[2]["source"], "maxwell", "MEA-Analysis read the Maxwell file")
+        self.assertEqual(next(c for c in first if c["call"] == "run_preprocessing")["source"], "maxwell",
+                         "MEA-Analysis read the Maxwell file")
         self.assertEqual(sorted(x.name for x in (res / "nextflow").iterdir()), [f"{self.UNIT}.analyzed"],
                          "Nextflow's NWB is not kept when the recipe read the Maxwell file")
         second = [json.loads(line) for line in next((res / "standard-2").rglob("calls.jsonl")).read_text().splitlines()]
@@ -463,7 +510,7 @@ class CustomJobTest(unittest.TestCase):
         out, script = self.job(r)
         p = self.run_job(script)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        calls = [c for c in self.nf_calls() if isinstance(c, dict)]
+        calls = [c for c in self.nf_calls() if isinstance(c, dict) and "stage" in c]
         self.assertEqual([c["stage"] for c in calls],
                          ["import_prepared", "import_sorted", "analysis", "reporting", "export"])
         self.assertTrue(calls[1]["rows"][0]["import"].endswith("/outside/sorting"))
@@ -472,6 +519,82 @@ class CustomJobTest(unittest.TestCase):
         self.assertTrue((res / "nextflow" / f"{self.UNIT}.exported" / "bundle.json").is_file())
         std = self.std_calls(res)
         self.assertIn("run_sorting", [c["call"] for c in std])
+        self.assertTrue(custom_lane.complete_unit(res, self.UNIT))
+
+    def test_nextflow_cleans_mea_orchestrations_reading_of_the_well(self):
+        r = self.recipe(prepare="standard", clean="nextflow", spikes="nextflow_ks4", tidy="nextflow",
+                        reports="nextflow", export="nextflow")
+        out, script = self.job(r)
+        p = self.run_job(script)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        calls = self.nf_calls()
+        self.assertFalse(any(isinstance(c, list) and any(x.endswith("main_conversion.nf") for x in c) for c in calls))
+        params = next(c["params"] for c in calls if isinstance(c, dict) and "params" in c)
+        self.assertEqual(params["job_dispatch"], custom_lane.RAW_DISPATCH, "Nextflow's SpikeInterface loader")
+        self.assertEqual(params["job_dispatch"]["spikeinterface_info"]["reader_type"], "binaryfolder")
+        stages = [c for c in calls if isinstance(c, dict) and "stage" in c]
+        self.assertEqual([c["stage"] for c in stages], ["all"])
+        self.assertTrue(stages[0]["rows"][0]["input"].endswith("/outside/raw"))
+        res = self.results(out, r)
+        std = self.std_calls(res)
+        self.assertEqual([c["call"] for c in std], ["init", "read"], "MEA-Analysis only read the well")
+        self.assertIn("the well as MEA-Analysis reads it, saved for Nextflow", p.stdout)
+        self.assertTrue((res / "nextflow" / f"{self.UNIT}.exported" / "bundle.json").is_file())
+        self.assertTrue(custom_lane.complete_unit(res, self.UNIT))
+        self.assert_nas_untouched()
+
+    def test_mea_orchestrations_tidied_units_go_to_nextflows_reports_and_export(self):
+        r = self.recipe(import_ready=True, prepare="standard", clean="standard", spikes="standard_ks4",
+                        tidy="standard", reports="nextflow", export="nextflow")
+        out, script = self.job(r)
+        p = self.run_job(script)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        calls = self.nf_calls()
+        self.assertEqual([c["stage"] for c in calls if isinstance(c, dict) and "stage" in c],
+                         ["import_prepared", "import_sorted", "import_analyzed", "reporting", "export"])
+        tidied = next(c for c in calls if isinstance(c, dict) and c.get("imported") == "import_analyzed")
+        self.assertEqual(tidied["files"], ["analyzer/sorting_analyzer.json", "curation.json"])
+        imp = next(c for c in calls if isinstance(c, dict) and c.get("stage") == "import_analyzed")
+        self.assertTrue(imp["rows"][0]["input"].endswith(f"sorting/bundles/{self.UNIT}.sorted"))
+        res = self.results(out, r)
+        std = [c["call"] for c in self.std_calls(res)]
+        self.assertEqual(std, ["init", "read", "processing_info", "read", "run_preprocessing", "run_sorting",
+                               "merge", "analyzer", "curation", "duplicates", "cleanup"],
+                         "MEA-Analysis's own curation decides which units Nextflow counts as passing")
+        self.assertTrue((res / "nextflow" / f"{self.UNIT}.exported" / "bundle.json").is_file())
+        self.assertTrue(custom_lane.complete_unit(res, self.UNIT))
+
+    def test_mea_orchestrations_reports_go_to_nextflows_export(self):
+        r = self.recipe(import_ready=True, prepare="nextflow", clean="nextflow", spikes="nextflow_ks4",
+                        tidy="nextflow", reports="standard", export="nextflow")
+        out, script = self.job(r)
+        p = self.run_job(script)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        calls = self.nf_calls()
+        self.assertEqual([c["stage"] for c in calls if isinstance(c, dict) and "stage" in c],
+                         ["preprocessing", "sorting", "analysis", "import_reported", "export"])
+        report = next(c for c in calls if isinstance(c, dict) and c.get("imported") == "import_reported")
+        self.assertIn("network_results.json", report["files"])
+        self.assertIn("spike_times.npy", report["files"])
+        imp = next(c for c in calls if isinstance(c, dict) and c.get("stage") == "import_reported")
+        self.assertTrue(imp["rows"][0]["input"].endswith(f"analysis/bundles/{self.UNIT}.analyzed"))
+        res = self.results(out, r)
+        # Nextflow's analyzed bundle, as sealed, is kept next to the export.
+        self.assertEqual(sorted(x.name for x in (res / "nextflow").iterdir()),
+                         [f"{self.UNIT}.analyzed", f"{self.UNIT}.exported"])
+        self.assertTrue(custom_lane.complete_unit(res, self.UNIT))
+
+    def test_steps_alternate_between_the_pipelines(self):
+        r = self.recipe(import_ready=True, prepare="standard", clean="nextflow", spikes="standard_ks4",
+                        tidy="nextflow", reports="standard", export="nextflow")
+        out, script = self.job(r)
+        p = self.run_job(script)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual([c["stage"] for c in self.nf_calls() if isinstance(c, dict) and "stage" in c],
+                         ["preprocessing", "import_sorted", "analysis", "import_reported", "export"])
+        res = self.results(out, r)
+        self.assertEqual(sorted(x.name for x in res.iterdir() if x.name.startswith("standard")),
+                         ["standard", "standard-2", "standard-3"])
         self.assertTrue(custom_lane.complete_unit(res, self.UNIT))
 
     def test_done_json_must_match_the_files(self):

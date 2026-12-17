@@ -779,10 +779,15 @@ function StepSetting({spec,value,onChange}){
               onChange={e=>onChange(e.target.value===""?(spec.default==null?null:""):Number(e.target.value))}/>}
     {spec.hint&&<span className="hint-s">{spec.hint}</span>}</div>;
 }
+const IMPORT_WORD={prepared:"cleaned recording",sorted:"sorting",analyzed:"tidied units",reported:"reports"};
+const NEXTFLOW_MADE=["nwb","prepared","sorted","analyzed","reported"];
+// The plan's phases in order: who runs which steps, and what Nextflow takes over.
 const planLine=p=>!p?"":[p.convert&&"Nextflow converts each well to NWB",
-  p.stages.length&&`Nextflow runs ${p.all_stages?"every stage":p.stages.join(", ")}`,
-  Object.keys(p.standard).length&&`MEA Orchestration runs ${Object.keys(p.standard).join(", ")}`+
-    (p.stages.length||p.convert?" on what Nextflow handed over":"")].filter(Boolean).join(", then ")+".";
+  ...(p.phases||[]).map(ph=>ph.do==="nextflow"?`Nextflow runs ${p.all_stages?"every stage":ph.stages.join(", ")}`
+    :ph.do==="import"?`Nextflow takes MEA Orchestration’s ${ph.kinds.map(k=>IMPORT_WORD[k]).join(", ")}`
+    :Object.keys(ph.steps).join()==="prepare"?"MEA Orchestration reads each well"
+    :`MEA Orchestration runs ${Object.keys(ph.steps).join(", ")}`+(NEXTFLOW_MADE.includes(ph.from)?" on what Nextflow handed over":""))
+  ].filter(Boolean).join(", then ")+".";
 function PipelineBuilder({start,catalog,defaults,toast,onSaved,onCancel}){
   const [name,setName]=useState(start?.name||"");
   const [steps,setSteps]=useState(()=>({...defaults,...(start?.steps||{})}));

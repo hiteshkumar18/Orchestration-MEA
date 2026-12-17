@@ -30,23 +30,36 @@ own (fixed in its code).
 
 Each step hands something on; the next step must be able to start from it
 (`recipes.choices`). The builder greys out what cannot follow, with the reason.
+Asked for by Hitesh on 2026-12-17: "each step should be independent of the
+pipeline". With a sorter in step 3 (either Kilosort), every one of the 64 ways
+of picking the pipeline for each step can run
+(`test_recipes.test_with_a_sorter_every_step_may_be_either_pipeline`):
 
-- Nextflow's stages pass **sealed bundles** and take only their own (each
-  bundle carries every earlier stage's completion records, history and
-  fingerprints, checked again by the next stage). So for now **Nextflow steps
-  come first and MEA Orchestration's after them**.
-- A standard step followed by a Nextflow one needs the import step drafted for
-  the Nextflow pipeline (fork branch `feat/import-outside-results`,
-  docs/IMPORTING_OUTSIDE_RESULTS.md there): it takes MEA Orchestration's
-  **cleaned recording** (before Nextflow's Kilosort) or **Kilosort sorting**
-  (before Nextflow's tidying). Tidied units cannot be imported (Nextflow's
-  analyzed bundle needs its own curation). Off until that step is in the
-  pipeline the bench runs (`nextflow_import_ready`).
-- Nextflow cleaning needs Nextflow's NWB (step 1 Nextflow).
-- Spikes per electrode have no units: step 4 is skipped and step 5 is MEA
-  Orchestration's.
-- MEA Orchestration's reports need tidied units (its analyzer, or Nextflow's).
-- NWB export needs every earlier step done by Nextflow.
+- MEA Orchestration after Nextflow: MEA-Analysis reads what Nextflow handed on
+  (its NWB file, or the cleaned recording, sorting or analyzer of its last
+  sealed bundle) with SpikeInterface.
+- Nextflow after MEA Orchestration's step 1: Nextflow's dispatcher reads
+  MEA-Analysis's reading of the well (saved as a SpikeInterface folder) with
+  its own SpikeInterface loader (`custom_lane.RAW_DISPATCH`). Nothing in the
+  Nextflow pipeline changes for this, so it needs no import step.
+- Nextflow after MEA Orchestration's later steps: Nextflow's stages pass
+  **sealed bundles** and take only their own (each bundle carries every
+  earlier stage's completion records, history and fingerprints, checked
+  again by the next stage). The import steps drafted for the Nextflow pipeline
+  (fork branch `feat/import-outside-results`, docs/IMPORTING_OUTSIDE_RESULTS.md
+  there) seal MEA Orchestration's **cleaned recording** (`import_prepared`),
+  **Kilosort sorting** (`import_sorted`), **tidied units** with its curation
+  (`import_analyzed`) or **reports** (`import_reported`) into the bundle that
+  stage would have made; `recipes.plan` imports each kind Nextflow lacks, in
+  order. Off until those steps are in the pipeline the bench runs
+  (`nextflow_import_ready`).
+
+What cannot follow, whichever pipeline:
+
+- Spikes per electrode (MEA Orchestration's detection) have no units: step 4
+  is skipped, step 5 is MEA Orchestration's, and there is no NWB export.
+- Sorted units are tidied before their reports (step 4 cannot be skipped
+  after Kilosort).
 
 ## How a run goes
 
@@ -55,17 +68,23 @@ step is in the recipe; one custom date at a time, at most `nextflow_max_jobs`
 wells at once. A recipe with any Nextflow step runs on labtower1 or labtower2
 only (`nextflow_nodes`); one of MEA Orchestration's steps only may use any
 cluster computer, as the standard lane does. `recipes.plan` turns a recipe into
-phases in order: MEA-Analysis steps, an import, Nextflow stages, MEA-Analysis
-again. The job (`custom_lane.job_script`):
+phases in order, as many as the recipe switches pipelines: MEA-Analysis steps,
+imports, Nextflow stages, MEA-Analysis again, and so on. The job
+(`custom_lane.job_script`):
 
 1. copies the well's recording to the computer's fast disk, under
    `<project>/<date>/`, so MEA-Analysis names its results as usual;
-2. with any Nextflow step, Nextflow's conversion first (its stages start from
-   its own dispatched NWB, whatever reads the recording first); then the phases:
-   each Nextflow stage on its own (`main_stages.nf --stage <stage>`, given the
-   bundle the one before published; `--stage all` when every step is
-   Nextflow's); an import (`--stage import_prepared` / `import_sorted`, given
-   what the MEA-Analysis phase before it saved in `outside/`);
+2. when step 1 is Nextflow's, Nextflow's conversion first (its stages start
+   from that NWB); when step 1 is MEA Orchestration's and a Nextflow step
+   follows, MEA-Analysis reads the well and saves it for Nextflow's dispatcher.
+   Then the phases: each Nextflow stage on its own (`main_stages.nf --stage
+   <stage>`, given the bundle the one before published; `--stage all` when
+   every later step is Nextflow's); an import (`--stage import_prepared`,
+   `import_sorted`, `import_analyzed`, `import_reported`, given what the
+   MEA-Analysis phase before it saved in `outside/`: `recording`, `sorting`,
+   `tidied` (its analyzer and its curation as its reports apply it: quality
+   thresholds, then the duplicate check where MEA-Analysis has it) or
+   `report`);
 3. copies Nextflow's last bundle to the results, as sealed, before anything
    else reads it;
 4. MEA-Analysis's part (`STANDARD_STEPS`, run with the computer's analysis

@@ -164,6 +164,8 @@ if ks4.get("params") and repo is not None:
         sys.exit(4)
     if ks4.get("batch_size"):
         params["spikesorting"]["kilosort4"]["sorter"]["batch_size"] = int(ks4["batch_size"])
+    if spec.get("job_dispatch"):
+        params["job_dispatch"] = spec["job_dispatch"]
     (conv / "params.json").write_text(json.dumps(params, indent=2))
     print("MEA-BENCH Kilosort4 settings:", ks4["params"],
           "batch_size", params["spikesorting"]["kilosort4"]["sorter"].get("batch_size"))

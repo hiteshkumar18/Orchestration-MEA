@@ -38,19 +38,55 @@ class RulesTest(unittest.TestCase):
         self.assertIn("import step", nf["why"])
         self.assertTrue(next(o for o in spikes["options"] if o["id"] == "standard_ks4")["ok"])
 
-    def test_nextflow_cleaning_needs_its_nwb(self):
-        bad = recipes.problems({**NF_THEN_STANDARD, "prepare": "standard"})
-        self.assertIn("Clean the signal: It cannot start from the Maxwell recording.", bad)
+    def test_nextflow_cleans_mea_orchestrations_reading_of_the_well(self):
+        # Nextflow's own SpikeInterface loader reads it: no import step needed.
+        steps = {**NF_THEN_STANDARD, "prepare": "standard"}
+        self.assertEqual(recipes.problems(steps), [])
+        p = recipes.plan({"steps": steps, "settings": {}})
+        self.assertEqual(p["phases"][0], {"do": "standard", "steps": {"prepare": "standard"}, "from": "maxwell",
+                                          "export": ["raw"]})
+        self.assertEqual(p["phases"][1], {"do": "nextflow", "stages": ["preprocessing", "sorting"]})
+        self.assertEqual((p["dispatch"], p["convert"], p["imports"]), ("raw", False, []))
+        all_nf = recipes.plan({"steps": {**ALL_NEXTFLOW, "prepare": "standard"}, "settings": {}})
+        self.assertTrue(all_nf["all_stages"], "every later step Nextflow's: one launch")
 
     def test_spikes_per_electrode_have_no_units_to_tidy(self):
         steps = {**recipes.DEFAULT_STEPS, "tidy": "standard"}
         self.assertIn("no units", recipes.problems(steps)[0])
         self.assertEqual(recipes.problems({**recipes.DEFAULT_STEPS, "tidy": "skip"}), [])
 
-    def test_units_need_tidying_before_reports_and_export_needs_all_nextflow(self):
-        self.assertTrue(recipes.problems({**NF_THEN_STANDARD, "tidy": "skip"}))
-        self.assertTrue(recipes.problems({**NF_THEN_STANDARD, "export": "nextflow"}))
-        self.assertTrue(recipes.problems({**ALL_NEXTFLOW, "reports": "standard"}))
+    def test_units_need_tidying_and_spikes_per_electrode_go_no_further_in_nextflow(self):
+        self.assertIn("need tidying", recipes.problems({**NF_THEN_STANDARD, "tidy": "skip"}, True)[0])
+        for steps in ({**NF_THEN_STANDARD, "export": "nextflow"}, {**ALL_NEXTFLOW, "reports": "standard"}):
+            self.assertIn("import step", recipes.problems(steps)[0])
+            self.assertEqual(recipes.problems(steps, import_ready=True), [])
+        detect = {**recipes.DEFAULT_STEPS, "clean": "nextflow"}
+        for later in ({"tidy": "nextflow"}, {"reports": "nextflow"}, {"export": "nextflow"}):
+            self.assertIn("spikes per electrode have none", recipes.problems({**detect, **later}, True)[0])
+
+    def test_with_a_sorter_every_step_may_be_either_pipeline(self):
+        # The user's ask (12-17): each step independent of the pipeline.
+        import itertools
+        either = [["standard", "nextflow"], ["standard", "nextflow"], ["standard_ks4", "nextflow_ks4"],
+                  ["standard", "nextflow"], ["standard", "nextflow"], ["skip", "nextflow"]]
+        for combo in itertools.product(*either):
+            steps = dict(zip(recipes.STEP_KEYS, combo))
+            self.assertEqual(recipes.problems(steps, import_ready=True), [], steps)
+            p = recipes.plan({"steps": steps, "settings": {}})
+            # Every Nextflow stage gets the bundle it needs: its own or imported, in order.
+            sealed = -1
+            for ph in p["phases"]:
+                for k in ph.get("kinds", []):
+                    self.assertEqual(recipes.SEALED.index(k), sealed + 1, steps)
+                    sealed += 1
+                for st in ph.get("stages", []):
+                    key = next(k for k, v in recipes.NEXTFLOW_STAGE.items() if v == st)
+                    if key in recipes.NEEDS:
+                        self.assertEqual(sealed, recipes.SEALED.index(recipes.NEEDS[key]), steps)
+                    if recipes.STAGE_KIND[st] in recipes.SEALED:
+                        sealed = recipes.SEALED.index(recipes.STAGE_KIND[st])
+            self.assertEqual(p["dispatch"], "nwb" if steps["prepare"] == "nextflow" else
+                             "raw" if p["nextflow"] else None)
 
     def test_later_steps_say_which_earlier_one_to_fix(self):
         out = recipes.choices({**recipes.DEFAULT_STEPS, "tidy": "standard"})
@@ -82,11 +118,12 @@ class RulesTest(unittest.TestCase):
         p = recipes.plan({"steps": steps, "settings": {}})
         self.assertEqual([ph["do"] for ph in p["phases"]], ["standard", "import", "nextflow", "standard"])
         self.assertEqual(p["phases"][0], {"do": "standard", "steps": {"clean": "standard"}, "from": "maxwell",
-                                          "export": ["recording"]})
+                                          "export": ["raw", "recording"]})
         self.assertEqual(p["phases"][1]["kinds"], ["prepared"])
         self.assertEqual(p["phases"][2]["stages"], ["sorting", "analysis"])
         self.assertEqual(p["phases"][3]["from"], "analyzed")
-        self.assertTrue(p["convert"], "Nextflow's stages start from its own dispatched NWB")
+        self.assertEqual((p["dispatch"], p["convert"]), ("raw", False),
+                         "Nextflow starts from MEA-Analysis's reading of the well")
         # A standard sorting: both imports, unless Nextflow cleaned the signal.
         both = {**steps, "spikes": "standard_ks4", "reports": "nextflow", "export": "nextflow"}
         self.assertEqual(recipes.plan({"steps": both, "settings": {}})["imports"], ["prepared", "sorted"])
@@ -94,9 +131,14 @@ class RulesTest(unittest.TestCase):
         p = recipes.plan({"steps": sorted_only, "settings": {}})
         self.assertEqual(p["imports"], ["sorted"])
         self.assertEqual(p["phases"][1]["export"], ["sorting"])
-        # Tidied units cannot be imported: Nextflow's analyzed bundle needs its own curation.
+        # Tidied units and reports too: each kind Nextflow lacks, in order.
         tidy = {**steps, "spikes": "standard_ks4", "tidy": "standard", "reports": "nextflow"}
-        self.assertIn("only a cleaned recording or a Kilosort sorting", recipes.problems(tidy, import_ready=True)[0])
+        self.assertEqual(recipes.plan({"steps": tidy, "settings": {}})["imports"], ["prepared", "sorted", "analyzed"])
+        reports = {**sorted_only, "tidy": "nextflow", "reports": "standard"}
+        p = recipes.plan({"steps": reports, "settings": {}})
+        self.assertEqual([ph["do"] for ph in p["phases"]],
+                         ["nextflow", "standard", "import", "nextflow", "standard", "import", "nextflow"])
+        self.assertEqual((p["imports"], p["phases"][4]["export"]), (["sorted", "reported"], ["report"]))
 
     def test_settings_are_checked_and_default(self):
         s = recipes.clean_settings(NF_THEN_STANDARD, {"spikes.nextflow_ks4": {"batch_size": "30000"},

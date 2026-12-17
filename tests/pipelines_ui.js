@@ -101,6 +101,11 @@ const check=(ok,what)=>{console.log((ok?'  ok   ':'  FAIL ')+what); if(!ok) fail
   list.click(list.choice('Find spikes','Kilosort 4.0.38')); await wait(500);
   list.click(list.choice('Tidy up units','Merge + quality analysis')); await wait(500);
   check(list.txt().includes('MEA Orchestration runs tidy, reports on what Nextflow handed over'),'the plan says who runs what');
+  // MEA Orchestration reads the well, Nextflow cleans it: no import step needed.
+  list.click(list.choice('Prepare recording','Read the Maxwell file')); await wait(600);
+  check(list.txt().includes('MEA Orchestration reads each well, then Nextflow runs preprocessing, sorting, then MEA Orchestration runs tidy, reports on what Nextflow handed over')&&!save().disabled,
+        'step 1 by MEA Orchestration, step 2 by Nextflow, in order');
+  list.click(list.choice('Prepare recording','Convert to NWB')); await wait(500);
   // Standard cleaning, then Nextflow sorting: not possible yet, and it says why.
   list.click(list.choice('Clean the signal','High-pass')); await wait(500);
   const nf=list.choice('Find spikes','Kilosort 4.0.38');

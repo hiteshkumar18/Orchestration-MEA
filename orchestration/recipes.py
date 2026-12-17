@@ -13,13 +13,17 @@ that makes sense:
   5. Bursts and reports   network bursts and plots   | her reports and bursts
   6. NWB export           -                          | final NWB files
 
-What a step hands on decides what may follow it (``choices``). Nextflow's
-stages pass sealed bundles and only take their own, so Nextflow steps come
-first and standard steps follow: the job reads the last Nextflow bundle's
-recording, sorting or analyzer with SpikeInterface and carries on with
-MEA-Analysis's own steps (custom_lane.py). A standard step followed by a
-Nextflow one needs an import step in Varda's pipeline; until it exists
-(``import_ready``), the builder shows those choices greyed out with the reason.
+What a step hands on decides what may follow it (``choices``). Any step may
+follow any other where the data allows it: MEA-Analysis reads what Nextflow
+hands on (its NWB file, or the recording, sorting or analyzer of its last
+sealed bundle) with SpikeInterface; Nextflow reads MEA-Analysis's reading of
+the Maxwell file with its own SpikeInterface loader, and takes MEA-Analysis's
+cleaned recording, sorting, tidied units or reports through the import steps
+drafted for Varda's pipeline (its stages pass sealed bundles and only take
+their own). Until those imports are in the pipeline the bench runs
+(``import_ready``), the builder shows the choices that need them greyed out
+with the reason. Spikes per electrode have no units: nothing tidies them and
+Nextflow cannot report or export them.
 
 ``RecipeStore`` keeps the saved recipes in the bench's work folder (SQLite).
 Results of a run go to <custom results>/<project>/<date>/<recipe folder>/, the
@@ -54,19 +58,22 @@ STEP_KEYS = tuple(s["key"] for s in STEPS)
 # bundle kinds (prepared, sorted, analyzed, reported, exported) are Nextflow's;
 # the rest are MEA-Analysis's objects in the job.
 NEXTFLOW_KINDS = ("nwb", "prepared", "sorted", "analyzed", "reported", "exported")
-STANDARD_KINDS = ("recording", "electrode_spikes", "sorting", "analyzer", "report")
+STANDARD_KINDS = ("maxwell", "recording", "electrode_spikes", "sorting", "analyzer", "report", "electrode_report")
+NO_UNITS = ("electrode_spikes", "electrode_report")
 KIND_SAY = {
     "source": "the recording", "maxwell": "the Maxwell recording", "nwb": "Nextflow's NWB file",
     "recording": "MEA Orchestration's cleaned recording", "prepared": "Nextflow's cleaned recording",
     "electrode_spikes": "spikes per electrode (no units)", "sorting": "MEA Orchestration's sorted units",
     "sorted": "Nextflow's sorted units", "analyzer": "MEA Orchestration's tidied units",
     "analyzed": "Nextflow's tidied units", "report": "MEA Orchestration's reports",
+    "electrode_report": "MEA Orchestration's reports of spikes per electrode",
     "reported": "Nextflow's reports", "exported": "Nextflow's NWB export",
 }
 
 # Each step's choices. `takes`: the kinds it can start from; `imports`: kinds it
 # could start from once Nextflow can import outside results; `gives`: what it
-# hands on (None: the same as it took, for "skip").
+# hands on (None: the same as it took, for "skip"), or per kind taken
+# (`gives_from`).
 BLOCKS: dict[str, list[dict[str, Any]]] = {
     "prepare": [
         {"id": "standard", "pipeline": "standard", "label": "Read the Maxwell file",
@@ -82,7 +89,7 @@ BLOCKS: dict[str, list[dict[str, Any]]] = {
          "takes": ["maxwell", "nwb"], "gives": "recording"},
         {"id": "nextflow", "pipeline": "nextflow", "label": "Nextflow preprocessing",
          "about": "Filtering, bad-channel removal, denoising and optional motion correction.",
-         "takes": ["nwb"], "gives": "prepared"},
+         "takes": ["nwb", "maxwell"], "gives": "prepared"},
     ],
     "spikes": [
         {"id": "standard_detect", "pipeline": "standard", "label": "Detect per electrode",
@@ -109,17 +116,18 @@ BLOCKS: dict[str, list[dict[str, Any]]] = {
     "reports": [
         {"id": "standard", "pipeline": "standard", "label": "Network bursts and plots",
          "about": "MEA-Analysis's curation, network burst analysis, rasters and plots.",
-         "takes": ["electrode_spikes", "analyzer", "analyzed"], "gives": "report"},
+         "takes": ["electrode_spikes", "analyzer", "analyzed"], "gives": "report",
+         "gives_from": {"electrode_spikes": "electrode_report"}},
         {"id": "nextflow", "pipeline": "nextflow", "label": "Nextflow reports and bursts",
          "about": "Nextflow's report generation and burst detection.",
-         "takes": ["analyzed"], "gives": "reported"},
+         "takes": ["analyzed"], "imports": ["analyzer"], "gives": "reported"},
     ],
     "export": [
         {"id": "nextflow", "pipeline": "nextflow", "label": "NWB export",
-         "about": "Raw, LFP and units NWB files. Needs every earlier step done by Nextflow.",
-         "takes": ["reported"], "gives": "exported"},
+         "about": "Raw, LFP and units NWB files.",
+         "takes": ["reported"], "imports": ["report"], "gives": "exported"},
         {"id": "skip", "pipeline": None, "label": "Skip", "about": "No NWB export.",
-         "takes": ["report", "reported"], "gives": None},
+         "takes": ["report", "electrode_report", "reported"], "gives": None},
     ],
 }
 
@@ -172,6 +180,11 @@ def block(step: str, choice: str) -> Optional[dict]:
     return next((b for b in BLOCKS.get(step, []) if b["id"] == choice), None)
 
 
+def gives(b: dict, kind: str) -> str:
+    """What block `b` hands on when it starts from `kind`."""
+    return (b.get("gives_from") or {}).get(kind) or b["gives"] or kind
+
+
 def default_settings(steps: dict[str, str]) -> dict[str, dict[str, Any]]:
     """Every setting of the chosen blocks at its default."""
     out = {}
@@ -202,9 +215,10 @@ def choices(steps: dict[str, str], import_ready: bool = False) -> list[dict[str,
                 elif kind in b.get("imports", []):
                     why = (f"Nextflow cannot start from {KIND_SAY[kind]} yet: it needs an import step "
                            "in the Nextflow pipeline (drafted, not available).")
-                elif b["pipeline"] == "nextflow" and kind in STANDARD_KINDS:
-                    why = (f"Nextflow cannot take {KIND_SAY[kind]}: only a cleaned recording or a "
-                           "Kilosort sorting can be imported.")
+                elif b["pipeline"] == "nextflow" and kind in NO_UNITS:
+                    why = "Nextflow needs sorted units here: spikes per electrode have none."
+                elif b["id"] == "skip" and kind in ("sorting", "sorted"):
+                    why = "Sorted units need tidying before their reports."
                 else:
                     why = f"It cannot start from {KIND_SAY[kind]}."
             options.append({"id": b["id"], "pipeline": b["pipeline"], "label": b["label"],
@@ -218,8 +232,7 @@ def choices(steps: dict[str, str], import_ready: bool = False) -> list[dict[str,
         if not broken and not (chosen and chosen["ok"]):
             broken = f"“{s['title']}”"
         elif not broken:
-            gives = block(key, steps[key])["gives"]
-            kind = gives or kind
+            kind = gives(block(key, steps[key]), kind)
     return out
 
 
@@ -274,26 +287,36 @@ def folder_name(recipe: dict) -> str:
     return f"{slug}-{digest(recipe['steps'], recipe['settings'])}"
 
 
+# Nextflow's bundle kinds in order, what each stage needs before it, and the
+# MEA Orchestration object an import turns into each kind.
+SEALED = ("prepared", "sorted", "analyzed", "reported")
+NEEDS = {"spikes": "prepared", "tidy": "sorted", "reports": "analyzed", "export": "reported"}
+IMPORT_FROM = {"prepared": "recording", "sorted": "sorting", "analyzed": "tidied", "reported": "report"}
+
+
 def plan(recipe: dict) -> dict[str, Any]:
     """How a job carries out a recipe, as phases in order:
 
       {"do": "standard", "steps": {...}, "from": kind, "export": [...]}
           MEA-Analysis's steps, starting from the Maxwell file, Nextflow's NWB
-          or a Nextflow bundle (`from`); `export`: what it saves for an import
-          ("recording", "sorting");
-      {"do": "import", "kinds": ["prepared"] / ["sorted"] / both}
-          Nextflow takes MEA Orchestration's cleaned recording and/or sorting
-          (import_prepared / import_sorted);
+          or a Nextflow bundle (`from`); `export`: what it saves for Nextflow
+          ("raw": its reading of the well; "recording", "sorting", "tidied":
+          analyzer and curation, "report");
+      {"do": "import", "kinds": [...]}
+          Nextflow takes those (import_prepared, import_sorted,
+          import_analyzed, import_reported), each on the bundle before;
       {"do": "nextflow", "stages": [...]}
           Nextflow's stages, each from the bundle before.
 
-    Any Nextflow step needs Nextflow's conversion first (its stages start
-    from the dispatched NWB), whatever step 1 says; step 1 decides only what
-    MEA-Analysis reads."""
+    Step 1 decides what Nextflow starts from (`dispatch`): its own NWB
+    conversion ("nwb"), or MEA-Analysis's reading of the Maxwell file ("raw",
+    read by Nextflow's SpikeInterface loader). Before a Nextflow stage that
+    needs a bundle MEA Orchestration's steps have not sealed, Nextflow imports
+    each missing kind from them, in order."""
     steps = recipe["steps"]
     phases: list[dict[str, Any]] = []
     kind = "nwb" if steps.get("prepare") == "nextflow" else "maxwell"
-    sealed_prepared = False             # a prepared bundle exists (Nextflow's own or imported)
+    sealed = -1                          # index in SEALED of the last bundle; -1: none yet
     for key in STEP_KEYS[1:]:
         b = block(key, steps.get(key) or "")
         if not b or not b["pipeline"]:
@@ -303,27 +326,39 @@ def plan(recipe: dict) -> dict[str, Any]:
                 phases.append({"do": "standard", "steps": {}, "from": kind, "export": []})
             phases[-1]["steps"][key] = b["id"]
         else:
-            if kind in ("recording", "sorting"):
-                # MEA Orchestration's objects: Nextflow imports them first.
-                kinds = ["sorted"] if kind == "sorting" and sealed_prepared else \
-                    ["prepared"] + (["sorted"] if kind == "sorting" else [])
-                phases[-1]["export"] = (["recording"] if "prepared" in kinds else []) + \
-                    (["sorting"] if "sorted" in kinds else [])
+            need = SEALED.index(NEEDS[key]) if key in NEEDS else -1
+            if need > sealed:
+                # MEA Orchestration made what this stage needs: Nextflow imports
+                # every kind it lacks, from that phase's objects.
+                kinds = list(SEALED[sealed + 1:need + 1])
+                phases[-1]["export"] += [IMPORT_FROM[k] for k in kinds]
                 phases.append({"do": "import", "kinds": kinds})
-                sealed_prepared = True
+                sealed = need
             if not phases or phases[-1]["do"] != "nextflow":
                 phases.append({"do": "nextflow", "stages": []})
             phases[-1]["stages"].append(NEXTFLOW_STAGE[key])
-            sealed_prepared = sealed_prepared or key == "clean"
-        kind = b["gives"] or kind
+            if STAGE_KIND[NEXTFLOW_STAGE[key]] in SEALED:
+                sealed = SEALED.index(STAGE_KIND[NEXTFLOW_STAGE[key]])
+        kind = gives(b, kind)
+    nextflow = any(ph["do"] != "standard" for ph in phases)
+    dispatch = None
+    if steps.get("prepare") == "nextflow":
+        dispatch = "nwb"
+    elif nextflow:
+        # Nextflow starts from MEA-Analysis's reading of the well.
+        dispatch = "raw"
+        if phases[0]["do"] == "standard":
+            phases[0]["export"].insert(0, "raw")
+        else:
+            phases.insert(0, {"do": "standard", "steps": {"prepare": "standard"}, "from": "maxwell",
+                              "export": ["raw"]})
     stages = [st for ph in phases if ph["do"] == "nextflow" for st in ph["stages"]]
-    nextflow = steps.get("prepare") == "nextflow" or bool(stages)
-    return {"phases": phases, "convert": nextflow, "stages": stages,
-            "all_stages": len(stages) == 5 and len(phases) == 1,
+    return {"phases": phases, "convert": dispatch == "nwb", "dispatch": dispatch, "stages": stages,
+            "all_stages": len(stages) == 5 and sum(ph["do"] != "standard" for ph in phases) == 1,
             "imports": [k for ph in phases if ph["do"] == "import" for k in ph["kinds"]],
             "standard": {k: v for ph in phases if ph["do"] == "standard" for k, v in ph["steps"].items()},
             "gpu": any(block(k, steps.get(k) or "") and block(k, steps[k]).get("gpu") for k in STEP_KEYS),
-            "nextflow": nextflow}
+            "nextflow": dispatch is not None}
 
 
 def summary(steps: dict[str, str]) -> str:

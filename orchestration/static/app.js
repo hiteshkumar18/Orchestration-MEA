@@ -1840,7 +1840,14 @@ function StepSetting({
     className: "hint-s"
   }, spec.hint));
 }
-const planLine = p => !p ? "" : [p.convert && "Nextflow converts each well to NWB", p.stages.length && `Nextflow runs ${p.all_stages ? "every stage" : p.stages.join(", ")}`, Object.keys(p.standard).length && `MEA Orchestration runs ${Object.keys(p.standard).join(", ")}` + (p.stages.length || p.convert ? " on what Nextflow handed over" : "")].filter(Boolean).join(", then ") + ".";
+const IMPORT_WORD = {
+  prepared: "cleaned recording",
+  sorted: "sorting",
+  analyzed: "tidied units",
+  reported: "reports"
+};
+const NEXTFLOW_MADE = ["nwb", "prepared", "sorted", "analyzed", "reported"];
+const planLine = p => !p ? "" : [p.convert && "Nextflow converts each well to NWB", ...(p.phases || []).map(ph => ph.do === "nextflow" ? `Nextflow runs ${p.all_stages ? "every stage" : ph.stages.join(", ")}` : ph.do === "import" ? `Nextflow takes MEA Orchestration’s ${ph.kinds.map(k => IMPORT_WORD[k]).join(", ")}` : Object.keys(ph.steps).join() === "prepare" ? "MEA Orchestration reads each well" : `MEA Orchestration runs ${Object.keys(ph.steps).join(", ")}` + (NEXTFLOW_MADE.includes(ph.from) ? " on what Nextflow handed over" : ""))].filter(Boolean).join(", then ") + ".";
 function PipelineBuilder({
   start,
   catalog,

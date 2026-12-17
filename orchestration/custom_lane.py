@@ -4,14 +4,19 @@ A job carries out its recipe's plan in order, on one of the two towers:
 
   1. copy the well's recording from the NAS to the computer's fast disk, under
      <project>/<date>/, so MEA-Analysis names its results as it always does;
-  2. Nextflow, if the recipe starts with it: the converter (PREPARE and the
-     conversion config come from nextflow_lane), then each Nextflow stage in
-     turn (main_stages.nf --stage <stage>, each taking the bundle the one
-     before published), or --stage all when every step is Nextflow's;
+  2. the plan's phases in order (recipes.plan). Nextflow starts from its own
+     NWB conversion (PREPARE and the conversion config come from
+     nextflow_lane) when step 1 is Nextflow's, else from MEA-Analysis's
+     reading of the well, read by its dispatcher's SpikeInterface loader
+     (RAW_DISPATCH). Each Nextflow stage runs in turn (main_stages.nf --stage
+     <stage>, each taking the bundle the one before published), or --stage
+     all when every later step is Nextflow's; an import stage takes what the
+     MEA-Analysis phase before it saved in outside/;
   3. MEA-Analysis's steps (STANDARD_STEPS, with the computer's analysis
-     Python and its MEA-Analysis folder) on what Nextflow handed over: its
-     NWB file, cleaned recording, sorting or analyzer, read with
-     SpikeInterface. MEA-Analysis is used as it is, never changed;
+     Python and its MEA-Analysis folder) on what came before: the Maxwell
+     file, or what Nextflow handed over (its NWB file, cleaned recording,
+     sorting or analyzer, read with SpikeInterface). MEA-Analysis is used as
+     it is, never changed;
   4. copy the well's results to <custom results>/<project>/<date>/<recipe
      folder>/<well>/: the last Nextflow bundle, MEA-Analysis's folder, the
      logs and the recipe. done.json lists every file with its size; the Bench
@@ -34,6 +39,23 @@ EXIT_NO_NEXTFLOW = nextflow_lane.EXIT_NO_NEXTFLOW
 EXIT_STANDARD = 90
 EXIT_SAY = {**nextflow_lane.EXIT_SAY,
             EXIT_STANDARD: "MEA Orchestration's steps stopped with an error; the well's log says where"}
+
+# Nextflow's dispatcher on MEA-Analysis's reading of the well (a SpikeInterface
+# binary folder, staged as its ecephys_session), with its own SpikeInterface
+# loader; the other values are the dispatcher's defaults. Given to it through
+# --params_file (the job_dispatch section).
+RAW_DISPATCH = {"input": "spikeinterface",
+                "spikeinterface_info": {"reader_type": "binaryfolder",
+                                        "reader_kwargs": {"folder_path": "../data/ecephys_session"}},
+                "split_segments": True, "split_groups": True, "debug": False, "debug_duration": 30,
+                "skip_timestamps_check": False, "multi_session": False, "min_recording_duration": -1}
+
+# Each import: its stage, the folder its bundle is published under, and what
+# the MEA-Analysis phase before it saved in outside/.
+IMPORT_STAGE = {"prepared": ("import_prepared", "preprocessing", "recording"),
+                "sorted": ("import_sorted", "sorting", "sorting"),
+                "analyzed": ("import_analyzed", "analysis", "tidied"),
+                "reported": ("import_reported", "reporting", "report")}
 
 
 def complete_unit(folder: Path, unit: str) -> bool:
@@ -89,6 +111,8 @@ def spec(*, project: str, date: str, unit: str, rel: str, well: str | None, reci
                    ks4={"params": ks4_params, "batch_size": nf_batch},
                    science={"container_images": {"ks4": ks4_image},
                             "process_resources": nextflow_lane.resources(cpus, mem_gb)})
+    if plan["dispatch"] == "raw":
+        out["job_dispatch"] = RAW_DISPATCH
     if plan["imports"]:
         out["import_producer"] = import_producer
     if plan["standard"]:
@@ -106,8 +130,9 @@ def spec(*, project: str, date: str, unit: str, rel: str, well: str | None, reci
 # MEA-Analysis phase of the plan, from what came before it (the Maxwell file,
 # Nextflow's NWB or a Nextflow bundle). MEAPipeline is used as MEA-Analysis
 # defines it; only where its recording comes from is chosen here. A phase
-# before an import saves what Nextflow takes next (W/outside/recording,
-# W/outside/sorting).
+# before Nextflow saves what Nextflow takes next, in W/outside/: raw (its
+# reading of the well, with raw-units.json), recording, sorting, tidied
+# (analyzer/ and curation.json) or report.
 STANDARD_STEPS = r'''
 import json, re, shutil, sys
 from pathlib import Path
@@ -175,8 +200,39 @@ class BenchPipeline(MEAPipeline):
         return super()._load_recording_file()
 
 
+def plain(value):
+    return value.item() if hasattr(value, "item") else value
+
+
+def export_raw(p):
+    """MEA-Analysis's reading of the well, as its run_preprocessing starts (the
+    Maxwell reader; unsigned samples made signed), for Nextflow's dispatcher."""
+    rec = p._load_recording_file()
+    if rec.get_dtype().kind == "u":
+        rec = si.unsigned_to_signed(rec)
+    rec.save(folder=W / "outside" / "raw", n_jobs=std["n_jobs"])
+    (W / "outside" / "raw-units.json").write_text(json.dumps([{
+        "input": str(W / "outside" / "raw"),
+        "metadata": {"unit_id": spec["unit"], "recording_read_by": "MEA Orchestration (MEA-Analysis)"}}]))
+    say("the well as MEA-Analysis reads it, saved for Nextflow:", W / "outside" / "raw")
+
+
+def curation(p):
+    """MEA-Analysis's curation of its units as its reports apply it (quality
+    thresholds, then duplicates), or every unit when curation is off."""
+    metrics = p.analyzer.get_extension("quality_metrics").get_data()
+    if not std["curation"]:
+        return {"kept": [plain(u) for u in metrics.index], "rule": "MEA-Analysis, curation off: every unit"}
+    clean, log = p._apply_curation_logic(metrics, None)
+    rule = "MEA-Analysis's quality thresholds"
+    if hasattr(p, "_remove_duplicate_units"):
+        clean, log = p._remove_duplicate_units(clean, log, None)
+        rule += " and duplicate check"
+    return {"kept": [plain(u) for u in clean.index], "rule": rule}
+
+
 def export(p):
-    """What the import after this phase takes: copies, so MEA-Analysis's own clean-up cannot touch them."""
+    """What the imports after this phase take: copies, so MEA-Analysis's own clean-up cannot touch them."""
     out = W / "outside"
     if "recording" in phase["export"]:
         p.recording.save(folder=out / "recording", n_jobs=std["n_jobs"])
@@ -190,6 +246,16 @@ def export(p):
             (out / "sorting" / "spikeinterface_log.json").write_text(json.dumps(
                 {"sorter_name": p.sorter, "error": False, "run_time": 0.0}))
         say("sorting saved for Nextflow's import:", out / "sorting")
+    if "tidied" in phase["export"]:
+        shutil.copytree(p.analyzer.folder, out / "tidied" / "analyzer")
+        (out / "tidied" / "curation.json").write_text(json.dumps(curation(p), indent=1))
+        say("tidied units and their curation saved for Nextflow's import:", out / "tidied")
+    if "report" in phase["export"]:
+        (out / "report").mkdir(parents=True)
+        for f in sorted(p.output_dir.iterdir()):
+            if f.is_file():
+                shutil.copy2(f, out / "report" / f.name)
+        say("reports saved for Nextflow's import:", out / "report")
 
 
 options = {}
@@ -206,6 +272,11 @@ p = BenchPipeline(file_path=str(maxwell), stream_id=std["well"], recording_num=s
                   n_jobs=std["n_jobs"], sorter_kwargs=sorter_kwargs,
                   um_kwargs={"merge_units": std["merge_units"]}, option_kwargs=options)
 say("MEA Orchestration steps:", ", ".join(f"{k}={v}" for k, v in steps.items()), "from", kind)
+if "raw" in phase["export"]:
+    export_raw(p)
+if not set(steps) - {"prepare"}:
+    say("MEA Orchestration steps done")
+    sys.exit(0)
 p._write_processing_info(used_spike_sorting=steps.get("spikes") == "standard_ks4" or kind in ("sorted", "analyzed"),
                          reanalyze_bursts=False, extract_rawsortedspikes=False)
 p.run_preprocessing()
@@ -323,12 +394,16 @@ def job_script(*, token: str, project: str, date: str, unit: str, folder: str, p
 command -v nextflow >/dev/null || {{ echo "MEA-BENCH: nextflow not found"; finish {EXIT_NO_NEXTFLOW}; }}
 """ if plan["nextflow"] else ""
     body = ""
-    if plan["convert"]:
-        # Nextflow's stages start from its own dispatched NWB, whatever reads the recording first.
+    if plan["nextflow"]:
         body += f"""
 "$PY" "$W/.lane/prepare.py" "$W/spec.json" "$W/data/$P/$D" "$W/conversion" "$MEA_REPO"
 case $? in 0) ;; 3) finish {EXIT_NO_WELLS} ;; *) finish {EXIT_SETUP} ;; esac
-cd "$W/conversion"
+mapfile -t STAGE_ARGS < <("$PY" -c 'import json,sys; print("\\n".join(json.load(open(sys.argv[1]))["stage_args"]), end="")' "$W/spec.json")
+[ -f "$W/conversion/params.json" ] && STAGE_ARGS+=(--params_file "$W/conversion/params.json")
+"""
+    if plan["convert"]:
+        # Step 1 is Nextflow's: its stages start from its own dispatched NWB.
+        body += f"""cd "$W/conversion"
 run_nf conversion -C "$W/.lane/conversion.config" run "$MEA_REPO/pipeline/main_conversion.nf" \\
   -lib "$MEA_REPO/pipeline/components/maxwell-native/lib" \\
   -params-file "$W/conversion/config/conversion.json" -work-dir "$W/conversion/work"
@@ -337,8 +412,6 @@ echo "MEA-BENCH conversion exit=$rc"
 CONVERTED="$W/conversion/results/bridge/$UNIT/convert/units.json"
 UNITS="$CONVERTED"
 HAND="$W/conversion/results/bridge/$UNIT/convert/units/$UNIT"
-mapfile -t STAGE_ARGS < <("$PY" -c 'import json,sys; print("\\n".join(json.load(open(sys.argv[1]))["stage_args"]), end="")' "$W/spec.json")
-[ -f "$W/conversion/params.json" ] && STAGE_ARGS+=(--params_file "$W/conversion/params.json")
 """
 
     def stage(name: str, folder_: str, kind: str, units: str = '"$UNITS"', extra: str = "") -> str:
@@ -366,13 +439,11 @@ fi
         elif ph["do"] == "import":
             producer = ' --import_producer "$(cat "$W/.lane/producer.txt")"'
             for kind in ph["kinds"]:
-                if kind == "prepared":
-                    # Nextflow's dispatch of its own NWB, with MEA Orchestration's cleaned recording.
-                    body += f"""if [ $rc = 0 ]; then rows "$W/units-import-prepared.json" "" "$W/outside/recording" || rc=1; fi
-{stage("import_prepared", "preprocessing", "prepared", '"$W/units-import-prepared.json"', producer)}"""
-                else:
-                    body += f"""if [ $rc = 0 ]; then rows "$W/units-import-sorted.json" "$HAND" "$W/outside/sorting" || rc=1; fi
-{stage("import_sorted", "sorting", "sorted", '"$W/units-import-sorted.json"', producer)}"""
+                name, folder_, made = IMPORT_STAGE[kind]
+                # import_prepared dispatches what Nextflow starts from; the others take the bundle before.
+                bundle = "" if kind == "prepared" else "$HAND"
+                body += f"""if [ $rc = 0 ]; then rows "$W/units-{name}.json" "{bundle}" "$W/outside/{made}" || rc=1; fi
+{stage(name, folder_, kind, f'"$W/units-{name}.json"', producer)}"""
         else:
             n_standard += 1
             gpu = ""
@@ -400,6 +471,11 @@ fi
     [ $rc = 0 ] || rc={EXIT_STANDARD}
   fi
 fi
+"""
+            if "raw" in ph["export"]:
+                # Nextflow starts from MEA-Analysis's reading of the well.
+                body += """CONVERTED="$W/outside/raw-units.json"
+UNITS="$CONVERTED"
 """
     return f"""#!/bin/bash
 # Custom pipeline job written by MEA Bench: {plan_line(plan)}

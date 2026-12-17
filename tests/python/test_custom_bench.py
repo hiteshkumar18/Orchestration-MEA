@@ -177,8 +177,8 @@ class CustomBench(Base):
         w2.queue_folders([str(d)], lane="custom", recipe=first, rerun=True)
         self.assertTrue(self.wait_for(lambda: self.st(w2, d).get("status") in ("done", "failed"), 90), self.st(w2, d))
         self.assertEqual(self.st(w2, d)["status"], "done", self.st(w2, d))
-        stages = [json.loads(line).get("stage") for line in self.calls.read_text().splitlines()
-                  if line.startswith("{")]
+        stages = [json.loads(line)["stage"] for line in self.calls.read_text().splitlines()
+                  if line.startswith("{") and "stage" in json.loads(line)]
         self.assertEqual(sorted(stages), ["import_prepared"] * 2 + ["sorting"] * 2, "both wells")
 
     def test_a_failed_well_says_where_its_logs_are(self):
