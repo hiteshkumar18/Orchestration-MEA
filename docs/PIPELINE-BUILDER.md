@@ -89,6 +89,13 @@ wells with noisy electrodes (its noise estimate uses unseeded random slices),
 so two runs of the same standard steps can differ on those electrodes; the
 custom lane inherits that, it does not cause it. See the handoff, to-do 12.
 
+Note (2026-12-16): Nextflow's tidying removes duplicate units (one neuron split
+in two by Kilosort); MEA-Analysis's curation kept them, and one duplicate moved
+a well's network bursts from 295 to 64. MEA-Analysis branch
+`feat/duplicate-unit-check` rejects them the same way; with it, MEA-Analysis's
+tidying of Nextflow's sorting gave the same units and bursts as Nextflow's own.
+See the handoff, to-do 13.
+
 ## Where results go
 
 `<custom results>/<project>/<date>/<recipe folder>/<well>/`, the folder named
