@@ -17,7 +17,7 @@ import h5py
 
 import _path  # noqa: F401
 import recipes
-from test_custom_lane import FAKE_ROUTINE, FAKE_SI, FAKE_STAGED_NEXTFLOW
+from test_custom_lane import FAKE_PROBEINTERFACE, FAKE_ROUTINE, FAKE_SI, FAKE_STAGED_NEXTFLOW
 from test_slurm import Base
 from watcher import JOB_CUSTOM
 
@@ -43,6 +43,7 @@ class CustomBench(Base):
         (self.repo / "spikeinterface").mkdir()
         (self.repo / "spikeinterface" / "__init__.py").write_text("")
         (self.repo / "spikeinterface" / "full.py").write_text(FAKE_SI)
+        (self.repo / "probeinterface.py").write_text(FAKE_PROBEINTERFACE)
         self.calls = self.root / "nf-calls.jsonl"
         self.addCleanup(os.environ.pop, "FAKE_NF_CALLS", None)
         os.environ["FAKE_NF_CALLS"] = str(self.calls)

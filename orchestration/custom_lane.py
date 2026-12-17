@@ -40,13 +40,14 @@ EXIT_STANDARD = 90
 EXIT_SAY = {**nextflow_lane.EXIT_SAY,
             EXIT_STANDARD: "MEA Orchestration's steps stopped with an error; the well's log says where"}
 
-# Nextflow's dispatcher on MEA-Analysis's reading of the well (a SpikeInterface
-# binary folder, staged as its ecephys_session), with its own SpikeInterface
-# loader; the other values are the dispatcher's defaults. Given to it through
-# --params_file (the job_dispatch section).
+# Nextflow's dispatcher on MEA-Analysis's reading of the well, with its own
+# SpikeInterface loader: the samples as a raw binary file with its probe, and
+# how to read them (spikeinterface_info.json), staged as its ecephys_session.
+# Not a SpikeInterface folder: the dispatch boundary refuses binary.json and
+# si_folder.json in its source. The other values are the dispatcher's
+# defaults. Given to it through --params_file (the job_dispatch section).
 RAW_DISPATCH = {"input": "spikeinterface",
-                "spikeinterface_info": {"reader_type": "binaryfolder",
-                                        "reader_kwargs": {"folder_path": "../data/ecephys_session"}},
+                "spikeinterface_info": "../data/ecephys_session/spikeinterface_info.json",
                 "split_segments": True, "split_groups": True, "debug": False, "debug_duration": 30,
                 "skip_timestamps_check": False, "multi_session": False, "min_recording_duration": -1}
 
@@ -206,11 +207,25 @@ def plain(value):
 
 def export_raw(p):
     """MEA-Analysis's reading of the well, as its run_preprocessing starts (the
-    Maxwell reader; unsigned samples made signed), for Nextflow's dispatcher."""
+    Maxwell reader; unsigned samples made signed), for Nextflow's dispatcher:
+    traces.raw, probe.json and spikeinterface_info.json (custom_lane.RAW_DISPATCH)."""
+    from probeinterface import write_probeinterface
     rec = p._load_recording_file()
     if rec.get_dtype().kind == "u":
         rec = si.unsigned_to_signed(rec)
-    rec.save(folder=W / "outside" / "raw", n_jobs=std["n_jobs"])
+    raw = W / "outside" / "raw"
+    raw.mkdir(parents=True)
+    si.write_binary_recording(rec, file_paths=[raw / "traces.raw"], dtype=rec.get_dtype(), n_jobs=std["n_jobs"])
+    write_probeinterface(raw / "probe.json", rec.get_probegroup())
+    here = "../data/ecephys_session"           # as the dispatcher sees this folder
+    (raw / "spikeinterface_info.json").write_text(json.dumps({
+        "reader_type": "binary",
+        "reader_kwargs": {"file_paths": [f"{here}/traces.raw"], "sampling_frequency": rec.get_sampling_frequency(),
+                          "num_channels": rec.get_num_channels(), "dtype": str(rec.get_dtype()),
+                          "channel_ids": [str(c) for c in rec.get_channel_ids()],
+                          "gain_to_uV": [float(g) for g in rec.get_channel_gains()],
+                          "offset_to_uV": [float(o) for o in rec.get_channel_offsets()], "is_filtered": False},
+        "probe_paths": f"{here}/probe.json"}, indent=1))
     (W / "outside" / "raw-units.json").write_text(json.dumps([{
         "input": str(W / "outside" / "raw"),
         "metadata": {"unit_id": spec["unit"], "recording_read_by": "MEA Orchestration (MEA-Analysis)"}}]))

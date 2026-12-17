@@ -43,8 +43,11 @@ if any(x.endswith("main_conversion.nf") for x in a):
     sys.exit(0)
 stage = opt("--stage")
 rows = json.loads(Path(opt("--units_file")).read_text())
+raw = Path(rows[0]["input"])
+seen = ({"files": sorted(f.name for f in raw.iterdir()), "info": json.loads((raw / "spikeinterface_info.json").read_text()),
+         "traces": (raw / "traces.raw").read_text()} if (raw / "spikeinterface_info.json").is_file() else None)
 with open(os.environ["FAKE_NF_CALLS"], "a") as fh:
-    fh.write(json.dumps({"stage": stage, "rows": rows, "producer": opt("--import_producer")}) + "\n")
+    fh.write(json.dumps({"stage": stage, "rows": rows, "producer": opt("--import_producer"), "raw": seen}) + "\n")
 if stage.startswith("import_"):
     for row in rows:
         assert Path(row["import"]).is_dir(), row       # the outside result is there
@@ -180,6 +183,9 @@ class Kind:
     def __init__(self, kind):
         self.kind = kind
 
+    def __str__(self):
+        return "int16"
+
 
 class Obj:
     def __init__(self, what, path):
@@ -189,6 +195,18 @@ class Obj:
 
     def get_dtype(self):
         return Kind("u" if self.what == "maxwell" else "i")
+
+    def get_sampling_frequency(self):
+        return 20000.0
+
+    def get_channel_gains(self):
+        return [6.3, 6.3]
+
+    def get_channel_offsets(self):
+        return [0.0, 0.0]
+
+    def get_probegroup(self):
+        return {"probes": [self.what]}
 
     def get_extension(self, name):
         return Table([1, 2, 3])
@@ -230,6 +248,10 @@ class Obj:
         return Obj("nf_sorting_of_analyzer", self.path)
 
 
+def write_binary_recording(rec, file_paths, dtype, n_jobs):
+    Path(file_paths[0]).write_text(rec.what)
+
+
 def unsigned_to_signed(rec):
     return Obj("signed " + rec.what, rec.path)
 
@@ -246,6 +268,15 @@ def read_nwb_recording(path):
 
 def load_sorting_analyzer(path, **kw):
     return Obj("nf_analyzer", path)
+'''
+
+
+FAKE_PROBEINTERFACE = r'''
+import json
+
+
+def write_probeinterface(path, probegroup):
+    open(path, "w").write(json.dumps(probegroup))
 '''
 
 
@@ -282,6 +313,7 @@ class CustomJobTest(unittest.TestCase):
         (self.repo / "mea_analysis_routine.py").write_text(FAKE_ROUTINE)
         (self.repo / "spikeinterface" / "__init__.py").write_text("")
         (self.repo / "spikeinterface" / "full.py").write_text(FAKE_SI)
+        (self.repo / "probeinterface.py").write_text(FAKE_PROBEINTERFACE)
         self.calls = self.root / "calls.jsonl"
         self.env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "SLURM_JOB_ID": "7",
                     "SLURM_CPUS_PER_TASK": "16", "FAKE_NF_CALLS": str(self.calls)}
@@ -531,7 +563,12 @@ class CustomJobTest(unittest.TestCase):
         self.assertFalse(any(isinstance(c, list) and any(x.endswith("main_conversion.nf") for x in c) for c in calls))
         params = next(c["params"] for c in calls if isinstance(c, dict) and "params" in c)
         self.assertEqual(params["job_dispatch"], custom_lane.RAW_DISPATCH, "Nextflow's SpikeInterface loader")
-        self.assertEqual(params["job_dispatch"]["spikeinterface_info"]["reader_type"], "binaryfolder")
+        raw = next(c for c in calls if isinstance(c, dict) and c.get("stage") == "all")["raw"]
+        self.assertEqual(raw["files"], ["probe.json", "spikeinterface_info.json", "traces.raw"],
+                         "no SpikeInterface folder files, which the dispatch boundary refuses")
+        self.assertEqual(raw["info"]["reader_type"], "binary")
+        self.assertEqual(raw["info"]["reader_kwargs"]["file_paths"], ["../data/ecephys_session/traces.raw"])
+        self.assertEqual(raw["traces"], "signed maxwell", "MEA-Analysis's reading, unsigned samples made signed")
         stages = [c for c in calls if isinstance(c, dict) and "stage" in c]
         self.assertEqual([c["stage"] for c in stages], ["all"])
         self.assertTrue(stages[0]["rows"][0]["input"].endswith("/outside/raw"))
