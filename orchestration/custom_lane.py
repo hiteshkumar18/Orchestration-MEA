@@ -232,13 +232,20 @@ elif kind == "analyzed":
     # Nextflow's analyzer has everything MEA-Analysis's reports read except
     # waveforms, which they plot: computed here, in the scratch copy. Its
     # metric tables were pickled under NumPy 2, where numpy.core is called
-    # numpy._core: MEA-Analysis's NumPy 1 reads them under that name.
-    import importlib, numpy, numpy.core
-    if not hasattr(numpy, "_core"):
-        sys.modules.setdefault("numpy._core", numpy.core)
-        for name in ("numeric", "multiarray", "_multiarray_umath", "umath", "fromnumeric", "records", "_internal"):
+    # numpy._core: MEA-Analysis's NumPy 1 reads them under that name. NumPy
+    # 1.26 has a partial numpy._core (no numeric), so each missing name is
+    # filled in from numpy.core.
+    import importlib, numpy.core
+    try:
+        importlib.import_module("numpy._core")
+    except ImportError:
+        sys.modules["numpy._core"] = numpy.core
+    for name in ("numeric", "multiarray", "_multiarray_umath", "umath", "fromnumeric", "records", "_internal"):
+        try:
+            importlib.import_module(f"numpy._core.{name}")
+        except ImportError:
             try:
-                sys.modules.setdefault(f"numpy._core.{name}", importlib.import_module(f"numpy.core.{name}"))
+                sys.modules[f"numpy._core.{name}"] = importlib.import_module(f"numpy.core.{name}")
             except ImportError:
                 pass
     p.analyzer = si.load_sorting_analyzer(one("postprocessed_*.zarr", Path(src) / "data"))

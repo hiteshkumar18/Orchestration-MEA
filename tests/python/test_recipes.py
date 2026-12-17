@@ -193,7 +193,7 @@ class RecipesApiTest(unittest.TestCase):
         self.assertTrue(r["problems"])
         self.assertIsNone(r["plan"])
         code, r = self.ana.call("/api/recipes/check", {"steps": NF_THEN_STANDARD})
-        self.assertEqual((r["problems"], r["plan"]["hand_over"]), ([], "sorted"))
+        self.assertEqual((r["problems"], r["plan"]["phases"][-1]["from"]), ([], "sorted"))
         code, r = self.ana.call("/api/recipes", {"name": "API test mix", "steps": NF_THEN_STANDARD,
                                                  "settings": {"spikes.nextflow_ks4": {"batch_size": 30000}}})
         self.assertEqual(code, 200, r)
