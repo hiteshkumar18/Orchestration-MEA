@@ -634,6 +634,25 @@ class CustomJobTest(unittest.TestCase):
                          ["standard", "standard-2", "standard-3"])
         self.assertTrue(custom_lane.complete_unit(res, self.UNIT))
 
+    def test_units_tidied_for_nextflow_keep_its_channel_names(self):
+        # Its NWB export finds each unit's channels by Nextflow's names.
+        r = self.recipe(import_ready=True, prepare="nextflow", clean="nextflow", spikes="standard_ks4",
+                        tidy="standard", reports="nextflow", export="nextflow")
+        out, script = self.job(r)
+        p = self.run_job(script)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        std = self.std_calls(self.results(out, r))
+        self.assertEqual(next(c for c in std if c["call"] == "run_preprocessing")["names"], None)
+        self.assertEqual([c["stage"] for c in self.nf_calls() if isinstance(c, dict) and "stage" in c],
+                         ["preprocessing", "import_sorted", "import_analyzed", "reporting", "export"])
+        # Units MEA Orchestration reports on itself are named as in every standard result.
+        r = self.recipe(import_ready=True, prepare="nextflow", clean="nextflow", spikes="standard_ks4",
+                        tidy="standard", reports="standard")
+        out, script = self.job(r, token="P-260901-cpdef")
+        self.assertEqual(self.run_job(script).returncode, 0)
+        std = self.std_calls(self.results(out, r))
+        self.assertEqual(next(c for c in std if c["call"] == "run_preprocessing")["names"], ["0", "1"])
+
     def test_done_json_must_match_the_files(self):
         r = self.recipe()
         out, script = self.job(r)

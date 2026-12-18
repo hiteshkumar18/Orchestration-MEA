@@ -277,10 +277,12 @@ options = {}
 if kind in ("prepared", "sorted", "analyzed"):
     # Nextflow cleaned the signal: MEA-Analysis takes its recording as it is
     # (with Maxwell's channel names when MEA-Analysis finds the spikes itself;
-    # Nextflow's sorting and analyzer keep the names they were made with).
+    # Nextflow's sorting and analyzer keep the names they were made with, and
+    # so do units tidied here for Nextflow, whose NWB export finds each unit's
+    # channels by its own names).
     rec = nf_recording(src)
-    options = {"preprocessed_recording": maxwell_names(rec) if kind == "prepared" else rec,
-               "skip_preprocessing": True}
+    renamed = kind == "prepared" and "tidied" not in phase["export"]
+    options = {"preprocessed_recording": maxwell_names(rec) if renamed else rec, "skip_preprocessing": True}
 sorter_kwargs = {"batch_size": int(std["batch_size"])} if std.get("batch_size") else None
 p = BenchPipeline(file_path=str(maxwell), stream_id=std["well"], recording_num=std["rec"],
                   output_root=str(out_root), verbose=True, cleanup=True,
