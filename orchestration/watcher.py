@@ -66,6 +66,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import checkpoints  # noqa: E402
 import slurm_backend  # noqa: E402
 import nextflow_lane  # noqa: E402
+import custom_lane  # noqa: E402
+import recipes  # noqa: E402
 import memguard  # noqa: E402
 import lifecycle  # noqa: E402
 from driver_schema import build_driver_args, default_options  # noqa: E402
@@ -113,10 +115,16 @@ DEFAULT_DRIVER = _default_driver()
 JOB_NETWORK = "network"
 JOB_ACTIVITY = "activity"
 JOB_NEXTFLOW = "nextflow"
-JOB_LABELS = {JOB_NETWORK: "Network", JOB_ACTIVITY: "Activity scan", JOB_NEXTFLOW: "Nextflow"}
-# Which analyses a date picked by hand gets: the Bench's own, Varda's, or both.
+# A custom pipeline: steps of both pipelines, as a saved recipe says (recipes.py).
+JOB_CUSTOM = "custom"
+JOB_LABELS = {JOB_NETWORK: "Network", JOB_ACTIVITY: "Activity scan", JOB_NEXTFLOW: "Nextflow",
+              JOB_CUSTOM: "Custom pipeline"}
+# Which analyses a date picked by hand gets: the Bench's own, Varda's, both,
+# or a custom pipeline.
 LANES = {"standard": (JOB_NETWORK, JOB_ACTIVITY), "nextflow": (JOB_NEXTFLOW,),
-         "both": (JOB_NETWORK, JOB_ACTIVITY, JOB_NEXTFLOW)}
+         "both": (JOB_NETWORK, JOB_ACTIVITY, JOB_NEXTFLOW), "custom": (JOB_CUSTOM,)}
+# Lanes whose dates go to the cluster one well per job, each on a tower.
+WELL_JOBS = (JOB_NEXTFLOW, JOB_CUSTOM)
 # State/logs live outside the watched (read-only) data server and outside the repo.
 DEFAULT_WORK_DIR = Path(os.environ.get("MEA_WATCHER_HOME", Path.home() / ".mea-watcher"))
 
@@ -229,6 +237,16 @@ class JobConfig:
     # exhaust the 3060. Do not silently alter sorting parameters on retry.
     nextflow_ks4_params: str = "scripts/params_no_motion.json"
     nextflow_ks4_batch_size: int = 25000
+    # --- Custom pipelines (recipes.py, custom_lane.py) ----------------------
+    # Steps of both pipelines in one run, as a saved recipe says. Like
+    # Nextflow: only for dates someone picks, on the cluster, one well per
+    # job on the computers in nextflow_nodes, results in their own folder.
+    custom_enabled: bool = False
+    custom_output_dir: str = "/mnt/MaxwellData_Backup/MEA_Analysis_Custom"
+    # Nextflow can take MEA Orchestration's results once Varda's pipeline has
+    # an import step; until then a standard step is never followed by a
+    # Nextflow one.
+    nextflow_import_ready: bool = False
 
     # Pause after a job releases its slot, before the next queued job starts.
     # CUDA memory is not always returned the instant a process exits, so a
@@ -482,8 +500,8 @@ class JobConfig:
         if job == JOB_ACTIVITY:
             base = self.activity_out_for(run_dir)
             return str(Path(base) / date) if base else None
-        if job == JOB_NEXTFLOW:
-            base = self.nextflow_output_dir
+        if job in WELL_JOBS:
+            base = self.nextflow_output_dir if job == JOB_NEXTFLOW else self.custom_output_dir
             return str(Path(base) / self.project_of(run_dir) / date) if base else None
         pd_ = self.project_dir(run_dir)
         return str(pd_ / date) if pd_ else None
@@ -565,8 +583,8 @@ class JobConfig:
 
     def on_cluster(self, job: str) -> bool:
         """Whether this kind of analysis goes to the Slurm cluster. Nextflow
-        runs nowhere else."""
-        return (job == JOB_NEXTFLOW or (job == JOB_NETWORK and self.executor == "slurm")) \
+        and custom pipelines run nowhere else."""
+        return (job in WELL_JOBS or (job == JOB_NETWORK and self.executor == "slurm")) \
             and not self.dry_run
 
     def nextflow_problems(self) -> list[str]:
@@ -594,6 +612,34 @@ class JobConfig:
             errs.append("A Nextflow job can ask for at most 24 CPUs and 48 GB (one cluster computer).")
         if not 0.1 <= self.nextflow_hours <= 24:
             errs.append("The cluster allows a job at most 24 hours.")
+        return errs
+
+    def custom_problems(self, recipe: Optional[dict] = None) -> list[str]:
+        """Why a date cannot be given a custom pipeline now (this recipe, if
+        one is named), if it cannot."""
+        if not self.custom_enabled:
+            return ["Custom pipelines are switched off (Settings → Where analyses run)."]
+        errs = []
+        if self.executor != "slurm":
+            errs.append("Custom pipelines run on the cluster: set “Where analyses run” to the cluster.")
+        configured = {n["node"] for n in self.slurm_nodes}
+        if not self.nextflow_nodes or any(n not in nextflow_lane.TOWERS or n not in configured
+                                         for n in self.nextflow_nodes):
+            errs.append("Choose labtower1 or labtower2 for these runs and check its cluster settings.")
+        out = Path(self.custom_output_dir or "")
+        if not self.custom_output_dir or not out.is_absolute():
+            errs.append("Give the custom pipelines’ results folder as a full path.")
+        elif any(root and (path_is_within(out, root) or path_is_within(root, out))
+                 for root in (self.output_dir, self.activity_out, self.nextflow_output_dir)):
+            errs.append("The custom pipelines’ results folder must be separate from the other pipelines’.")
+        elif self.unsafe_nextflow_output(out):
+            errs.append("Custom pipeline results must be outside the recordings folder and the NAS.")
+        if not 1 <= self.nextflow_cpus <= 24 or not 1 <= self.nextflow_mem_gb <= 48:
+            errs.append("A job can ask for at most 24 CPUs and 48 GB (one cluster computer).")
+        if recipe is not None:
+            errs += recipes.problems(recipe.get("steps") or {}, self.nextflow_import_ready)
+            if recipes.plan(recipe)["nextflow"] and not (Path(self.nextflow_root) / "mea_env.sh").is_file():
+                errs.append(f"No Nextflow setup at {self.nextflow_root} (mea_env.sh).")
         return errs
 
     def unsafe_nextflow_output(self, path: Path) -> bool:
@@ -1247,6 +1293,8 @@ class Watcher:
             JOB_ACTIVITY: max(1, cfg.max_concurrent_activity),
             # One Nextflow date at a time; its wells, nextflow_max_jobs at once.
             JOB_NEXTFLOW: 1,
+            # One custom date at a time too; its wells share the towers with Nextflow's.
+            JOB_CUSTOM: 1,
         }
         slots = {}
         for job, n in sizes.items():
@@ -1683,16 +1731,26 @@ class Watcher:
                                 and e.get("status") not in self.IN_FLIGHT)
             # Each date in the lane it was cut in: a Nextflow run must not come
             # back as the Bench's own analysis, nor the other way round.
+            # A custom pipeline carries on with the recipe it was queued with.
             lanes: dict[str, list[str]] = {}
+            runs: list[tuple[str, list[str], Optional[dict]]] = []
             for folder, jobs in folders.items():
+                if JOB_CUSTOM in jobs:
+                    runs.append(("custom", [folder],
+                                 everything.get(self.state_key(Path(folder), JOB_CUSTOM), {}).get("recipe")))
+                    jobs = jobs - {JOB_CUSTOM}
+                    if not jobs:
+                        continue
                 lane = ("standard" if JOB_NEXTFLOW not in jobs
                         else "both" if jobs - {JOB_NEXTFLOW} else "nextflow")
                 lanes.setdefault(lane, []).append(folder)
-            for lane, these in lanes.items():
+            runs[:0] = [(lane, these, None) for lane, these in lanes.items()]
+            for lane, these, recipe in runs:
                 res = self.queue_folders(these, user={"name": name, "email": email} if name else None,
                                          priority=priority, note="carried on after the bench restarted",
                                          batch_id=batch, earlier=earlier,
-                                         on_complete=report if reported else None, lane=lane)
+                                         on_complete=report if reported else None, lane=lane,
+                                         recipe=recipe)
                 LOG.info("Carried on after the restart%s: %s", f" for {name}" if name else "",
                          ", ".join(sorted({q["name"] for q in res["queued"]})) or "nothing")
                 answers.append(res)
@@ -2089,10 +2147,17 @@ class Watcher:
         return True, f"complete ({current[0]} files, {gb:.1f} GB, stable {int(elapsed)}s)"
 
     # -- dispatch ----------------------------------------------------------- #
-    def build_command(self, run_dir: Path, job: str = JOB_NETWORK) -> list[str]:
+    def build_command(self, run_dir: Path, job: str = JOB_NETWORK,
+                      recipe: Optional[dict] = None) -> list[str]:
         """Build the command for one analysis of a completed run folder."""
         if job == JOB_ACTIVITY:
             return self._build_activity_command(run_dir)
+        if job == JOB_CUSTOM:
+            # For the record: each well's cluster job (custom_lane.py) is
+            # written when the date is sent.
+            recipe = recipe or {}
+            return ["custom-pipeline", recipe.get("name") or "?", recipe.get("summary") or "",
+                    str(run_dir)]
         if job == JOB_NEXTFLOW:
             # What the cluster job runs (nextflow_lane.py), for the record: the
             # job itself is written when the date is sent.
@@ -2176,27 +2241,36 @@ class Watcher:
     def dispatch(self, run_dir: Path, job: str = JOB_NETWORK, detail: str = "",
                  user: Optional[dict] = None, priority: bool = False,
                  redo: bool = False, backfill: bool = False,
-                 batch: Optional[str] = None, batch_report: bool = False) -> None:
+                 batch: Optional[str] = None, batch_report: bool = False,
+                 recipe: Optional[dict] = None) -> None:
         """Start one analysis of one folder. `user` started it by hand; a
         date the scan loop found is started by whoever is watching. `redo`:
         every well from the beginning, not only the ones not finished yet.
         `backfill`: an old project from the master sheet, behind everyone.
         `batch`: the batch it was queued in, and `batch_report` whether that
         batch is reported, kept with it so that a restart can carry the batch
-        on (resume_interrupted)."""
+        on (resume_interrupted). `recipe`: a custom pipeline's, as saved when
+        the date was queued."""
         # The settings this date runs with, whatever is saved after this.
         own_cfg = copy.deepcopy(self.cfg)
         key = self.state_key(run_dir.resolve(), job)
         label = JOB_LABELS.get(job, job)
-        if job == JOB_NEXTFLOW:
+        if job in WELL_JOBS:
             # Validate before creating even the log beside the results.
             dest = Path(own_cfg.result_dir_for(run_dir, job) or ".")
-            problems = own_cfg.nextflow_problems()
+            if job == JOB_NEXTFLOW:
+                problems = own_cfg.nextflow_problems()
+            else:
+                problems = (own_cfg.custom_problems(recipe) if recipe
+                            else ["No custom pipeline was chosen for this date."])
             if backfill or own_cfg.unsafe_nextflow_output(dest) or path_is_within(dest, run_dir.parent):
-                problems.append("Nextflow needs a manually selected date and a separate results folder.")
+                problems.append(f"{label} needs a manually selected date and a separate results folder.")
             if problems:
                 self._fail_before_start(run_dir, job, key, " ".join(problems))
                 return
+        if job == JOB_CUSTOM:
+            recipe = recipes.snapshot(recipe)
+            label = f"{label}: {recipe.get('name')}"
         # A redo cut short by a restart or a hold is still a redo when it is
         # picked up again; otherwise its finished wells would be kept.
         prev = self.state.get(key)
@@ -2231,6 +2305,7 @@ class Watcher:
                 self._ended_early(key)
                 return
         cmd = (self.with_cfg(own_cfg, self.build_command, run_dir, job) if redo or backfill
+               else self.build_command(run_dir, job, recipe) if job == JOB_CUSTOM
                else self.build_command(run_dir, job))
         printable = " ".join(shlex.quote(c) for c in cmd)
         LOG.info("Dispatching %s [%s]:\n    %s", run_dir.name, label, printable)
@@ -2239,7 +2314,8 @@ class Watcher:
                   "command": printable, "detail": detail, "priority": bool(priority),
                   "redo": redo, "backfill": backfill, "batch": batch,
                   "batch_report": bool(batch and batch_report),
-                  "output_dir": self.cfg.result_dir_for(run_dir, job), **who}
+                  "output_dir": self.cfg.result_dir_for(run_dir, job),
+                  "recipe": recipe if job == JOB_CUSTOM else None, **who}
         with self._line_cv:
             if priority:
                 self._priority.add(key)
@@ -2589,6 +2665,8 @@ class Watcher:
             base = (self.cfg.activity_out_for(run_dir) if job == JOB_ACTIVITY
                     else Path(self.cfg.nextflow_output_dir) / self.cfg.project_of(run_dir)
                     if job == JOB_NEXTFLOW and self.cfg.nextflow_output_dir
+                    else Path(self.cfg.custom_output_dir) / self.cfg.project_of(run_dir)
+                    if job == JOB_CUSTOM and self.cfg.custom_output_dir
                     else self.cfg.project_dir(run_dir))
             if base:
                 try:
@@ -3657,7 +3735,7 @@ class Watcher:
         ok = rc == 0
         # A zero exit code is necessary but not sufficient: the driver
         # reports success even when every well failed.
-        verdict = self.read_driver_verdict(log_path) if ok and job != JOB_NEXTFLOW else None
+        verdict = self.read_driver_verdict(log_path) if ok and job not in WELL_JOBS else None
         all_failed = bool(verdict and verdict.startswith("the driver exited 0 but all"))
         if verdict:
             LOG.warning("%s [%s]: %s", run_dir.name, label, verdict)
@@ -3670,7 +3748,8 @@ class Watcher:
             # "failed" with no reason at all.
             error = verdict if rc == 0 else self.exit_reason(
                 rc, oomd=oomd, network=job == JOB_NETWORK) + (
-                " The Nextflow reports are in the date's nextflow/ folder." if job == JOB_NEXTFLOW else "")
+                " The Nextflow reports are in the date's nextflow/ folder." if job == JOB_NEXTFLOW
+                else " Each well's logs are in its folder of the date's results." if job == JOB_CUSTOM else "")
         self.state.update(
             key,
             status="done" if ok else "failed",
@@ -3710,7 +3789,7 @@ class Watcher:
                 # Not sent: left in flight for the next start to carry on.
                 cut = True
                 return
-            if job == JOB_NEXTFLOW:
+            if job in WELL_JOBS:
                 detached = self._run_nextflow(run_dir, key, label, log_path)
                 return
             sub = self._submit_to_cluster(run_dir, key, cmd, log_path)
@@ -3858,36 +3937,52 @@ class Watcher:
     # not fit the cluster's 24-hour limit: each well is its own job, and the
     # date is done when every well is.
     NF_ACTIVE = ("queued", "running")
+    # Cluster job names, so a person can tell the lanes apart in the queue.
+    WELL_JOB_PREFIX = {JOB_NEXTFLOW: "mea-nf-", JOB_CUSTOM: "mea-cp-"}
 
-    def _nextflow_wells(self, run_dir: Path) -> dict[str, dict]:
+    def _well_nodes(self, job: str, recipe: Optional[dict]) -> list[str]:
+        """The computers a well's job may go to: the towers in nextflow_nodes
+        for anything with a Nextflow step (the user, 2026-12-13), any cluster
+        computer for a custom pipeline of MEA Orchestration's steps only."""
+        cfg = self.cfg
+        if job == JOB_CUSTOM and recipe and not recipes.plan(recipe)["nextflow"]:
+            return [n["node"] for n in cfg.slurm_nodes if n.get("node")]
+        return [n for n in cfg.nextflow_nodes if n in nextflow_lane.TOWERS]
+
+    def _nextflow_wells(self, run_dir: Path, job: str = JOB_NEXTFLOW,
+                        recipe: Optional[dict] = None) -> dict[str, dict]:
         """Every well of the date's Network recordings, by unit id, as
         nextflow_lane's PREPARE names them. Wells whose final bundle is already
-        in the Nextflow results folder are done. Reads only the well lists."""
+        in the Nextflow results folder are done; for a custom pipeline, wells
+        with complete results of the same recipe. Reads only the well lists."""
         import h5py
         project, date = self.cfg.project_of(run_dir), run_dir.name
-        bundles = Path(self.cfg.result_dir_for(run_dir, JOB_NEXTFLOW)) / "bundles"
+        base = Path(self.cfg.result_dir_for(run_dir, job))
         units: dict[str, dict] = {}
-        for rec in find_recordings(run_dir, self.cfg.h5_glob, self.cfg.subfolder_for(JOB_NEXTFLOW)):
+        for rec in find_recordings(run_dir, self.cfg.h5_glob, self.cfg.subfolder_for(job)):
             rel = rec.relative_to(run_dir)
             with h5py.File(rec, "r") as f:
                 wells = sorted(f["wells"]) if "wells" in f else [None]      # MaxOne: no wells
             for well in wells:
                 unit = nextflow_lane.unit_name(project, date, rel.parts[0], rel.parts[-2], well or "")
-                units[unit] = {"rel": str(rel), "well": well,
-                               "status": "done" if nextflow_lane.complete_bundle(
-                                   bundles / f"{unit}.exported", unit) else "waiting"}
+                done = (custom_lane.complete_unit(base / recipe["folder"] / unit, unit) if job == JOB_CUSTOM
+                        else nextflow_lane.complete_bundle(base / "bundles" / f"{unit}.exported", unit))
+                units[unit] = {"rel": str(rel), "well": well, "status": "done" if done else "waiting"}
         return units
 
-    def _submit_nextflow_well(self, run_dir: Path, unit: str, u: dict, node: Optional[str]) -> dict:
+    def _submit_nextflow_well(self, run_dir: Path, unit: str, u: dict, node: Optional[str],
+                              job: str = JOB_NEXTFLOW, recipe: Optional[dict] = None) -> dict:
         """Write one well's shared folder and submit its job, to the chosen
-        tower. Its job id is in what comes back; SlurmError when it was not
-        (surely) taken."""
+        tower: Nextflow's (nextflow_lane) or a custom pipeline's (custom_lane,
+        with its `recipe`). Its job id is in what comes back; SlurmError when
+        it was not (surely) taken."""
         cfg = self.cfg
         project = cfg.project_of(run_dir)
         nas = cfg.slurm_nas_here.rstrip("/")
-        if node not in nextflow_lane.TOWERS or node not in cfg.nextflow_nodes:
-            raise slurm_backend.SlurmError("Nextflow needs an available lab tower.")
-        token = slurm_backend.token_for(project[:60], run_dir.name[:30], "nf" + uuid.uuid4().hex[:10])
+        if node not in self._well_nodes(job, recipe):
+            raise slurm_backend.SlurmError(f"{JOB_LABELS[job]} needs an available lab tower.")
+        token = slurm_backend.token_for(project[:60], run_dir.name[:30],
+                                        ("nf" if job == JOB_NEXTFLOW else "cp") + uuid.uuid4().hex[:10])
         out = self._cluster_out(token)
         try:
             if cfg.unsafe_nextflow_output(out):
@@ -3895,33 +3990,52 @@ class Watcher:
             out.mkdir(parents=True)
         except (OSError, ValueError) as exc:
             raise slurm_backend.SlurmError(f"could not create a new job folder {out}: {exc}")
+        ks4_image = str(Path(cfg.nextflow_root) / "containers" / "mea-ephys-kilosort4-cuda128.sif")
+        gpu = True
         try:
-            spec = nextflow_lane.spec(
-                project=project, date=run_dir.name,
-                recordings=[{"rel": u["rel"], "wells": [u["well"]] if u["well"] else None}],
-                cpus=cfg.nextflow_cpus, mem_gb=cfg.nextflow_mem_gb,
-                ks4_image=str(Path(cfg.nextflow_root) / "containers" / "mea-ephys-kilosort4-cuda128.sif"),
-                stage_args=[*cfg.nextflow_stage_args, "--n_jobs", str(max(1, cfg.nextflow_cpus // 2))],
-                ks4_params=cfg.nextflow_ks4_params, ks4_batch_size=cfg.nextflow_ks4_batch_size or None)
-            spec["run_id"] = unit
-            nextflow_lane.write_lane_files(
-                out, job_spec=spec, scratch_root=cfg.slurm_scratch_dir, token=token,
-                nextflow_root=cfg.nextflow_root, need_mib=int(cfg.nextflow_gpu_free_gb * 1024),
-                wait_s=int(cfg.nextflow_gpu_wait_minutes * 60))
-            script = nextflow_lane.job_script(
-                token=token, project=project, date=run_dir.name,
-                nodes=[n for n in cfg.slurm_nodes if n["node"] == node],
-                nas_rel=str(run_dir.relative_to(nas)), recordings=[u["rel"]],
-                scratch_root=cfg.slurm_scratch_dir, results_root=cfg.slurm_results_dir,
-                nextflow_root=cfg.nextflow_root, hdf5_plugin_path=cfg.slurm_hdf5_plugin_path)
-        except (OSError, ValueError) as exc:
+            if job == JOB_CUSTOM:
+                spec = custom_lane.spec(
+                    project=project, date=run_dir.name, unit=unit, rel=u["rel"], well=u["well"],
+                    recipe=recipe, cpus=cfg.nextflow_cpus, mem_gb=cfg.nextflow_mem_gb,
+                    ks4_image=ks4_image, base_stage_args=list(cfg.nextflow_stage_args),
+                    ks4_params=cfg.nextflow_ks4_params)
+                gpu = spec["plan"]["gpu"]
+                custom_lane.write_lane_files(
+                    out, job_spec=spec, scratch_root=cfg.slurm_scratch_dir, token=token,
+                    nextflow_root=cfg.nextflow_root, need_mib=int(cfg.nextflow_gpu_free_gb * 1024),
+                    wait_s=int(cfg.nextflow_gpu_wait_minutes * 60))
+                script = custom_lane.job_script(
+                    token=token, project=project, date=run_dir.name, unit=unit, folder=recipe["folder"],
+                    plan=spec["plan"], nodes=[n for n in cfg.slurm_nodes if n["node"] == node],
+                    nas_rel=str(run_dir.relative_to(nas)), rel=u["rel"],
+                    scratch_root=cfg.slurm_scratch_dir, results_root=cfg.slurm_results_dir,
+                    nextflow_root=cfg.nextflow_root, hdf5_plugin_path=cfg.slurm_hdf5_plugin_path)
+            else:
+                spec = nextflow_lane.spec(
+                    project=project, date=run_dir.name,
+                    recordings=[{"rel": u["rel"], "wells": [u["well"]] if u["well"] else None}],
+                    cpus=cfg.nextflow_cpus, mem_gb=cfg.nextflow_mem_gb, ks4_image=ks4_image,
+                    stage_args=[*cfg.nextflow_stage_args, "--n_jobs", str(max(1, cfg.nextflow_cpus // 2))],
+                    ks4_params=cfg.nextflow_ks4_params, ks4_batch_size=cfg.nextflow_ks4_batch_size or None)
+                spec["run_id"] = unit
+                nextflow_lane.write_lane_files(
+                    out, job_spec=spec, scratch_root=cfg.slurm_scratch_dir, token=token,
+                    nextflow_root=cfg.nextflow_root, need_mib=int(cfg.nextflow_gpu_free_gb * 1024),
+                    wait_s=int(cfg.nextflow_gpu_wait_minutes * 60))
+                script = nextflow_lane.job_script(
+                    token=token, project=project, date=run_dir.name,
+                    nodes=[n for n in cfg.slurm_nodes if n["node"] == node],
+                    nas_rel=str(run_dir.relative_to(nas)), recordings=[u["rel"]],
+                    scratch_root=cfg.slurm_scratch_dir, results_root=cfg.slurm_results_dir,
+                    nextflow_root=cfg.nextflow_root, hdf5_plugin_path=cfg.slurm_hdf5_plugin_path)
+        except (OSError, ValueError, KeyError) as exc:
             self._remove_cluster_out(out)
             raise slurm_backend.SlurmError(f"could not prepare the job's shared folder {out}: {exc}")
         try:
             got = self._slurm().submit(
                 script, cpus=cfg.nextflow_cpus, mem_mib=int(cfg.nextflow_mem_gb * 1024),
-                minutes=max(1, int(round(cfg.nextflow_hours * 60))), gpu=True,
-                node=node, name=f"mea-nf-{unit}"[:120])
+                minutes=max(1, int(round(cfg.nextflow_hours * 60))), gpu=gpu,
+                node=node, name=f"{self.WELL_JOB_PREFIX[job]}{unit}"[:120])
         except slurm_backend.SlurmError as exc:
             if not exc.uncertain:
                 self._remove_cluster_out(out)
@@ -3931,34 +4045,43 @@ class Watcher:
 
     def _run_nextflow(self, run_dir: Path, key: str, label: str, log_path: Path,
                       adopt: bool = False) -> bool:
-        """See a Nextflow date through: one cluster job per well, at most
-        nextflow_max_jobs at once, each followed as a Network job is, its
-        results copied here as it ends. True when left running at shutdown (a
-        restart follows its wells again, `adopt`)."""
+        """See a Nextflow or custom-pipeline date through: one cluster job
+        per well, at most nextflow_max_jobs at once, each followed as a
+        Network job is, its results copied here as it ends. True when left
+        running at shutdown (a restart follows its wells again, `adopt`)."""
         cfg = self.cfg
+        job = key.rsplit("::", 1)[-1]
         e = self.state.get(key)
+        recipe = e.get("recipe") if job == JOB_CUSTOM else None
         units: dict = copy.deepcopy(e.get("nf_units") or {})
         if not (adopt and units):
-            problems = cfg.nextflow_problems()
+            problems = (cfg.custom_problems(recipe) if job == JOB_CUSTOM and recipe
+                        else ["No custom pipeline was chosen for this date."] if job == JOB_CUSTOM
+                        else cfg.nextflow_problems())
             nas = cfg.slurm_nas_here.rstrip("/")
             if not problems and not path_is_within(run_dir, nas):
                 problems = [f"this date is not on the NAS ({nas}), so the cluster's computers cannot read it."]
             if not problems:
                 try:
-                    units = self._nextflow_wells(run_dir)
+                    units = self._nextflow_wells(run_dir, job, recipe)
                 except (OSError, KeyError) as exc:
                     problems = [f"could not list the wells of this date's recordings: {exc}"]
                 if not problems and not units:
                     problems = ["no Network recordings to send to the cluster"]
             if problems:
-                self._fail_before_start(run_dir, JOB_NEXTFLOW, key, " ".join(problems))
+                self._fail_before_start(run_dir, job, key, " ".join(problems))
                 return False
             self.state.update(key, nf_units=copy.deepcopy(units), status="queued", started_at=None)
             done = sum(u["status"] == "done" for u in units.values())
+            where = Path(cfg.result_dir_for(run_dir, job))
+            what = "Nextflow"
+            if recipe:
+                where = where / recipe["folder"]
+                what = f"Custom pipeline “{recipe['name']}” ({recipe.get('summary') or ''})"
             with open(log_path, "w") as fh:
-                fh.write(f"Nextflow: {len(units)} well(s), one cluster job each"
+                fh.write(f"{what}: {len(units)} well(s), one cluster job each"
                          + (f"; {done} already analysed, kept" if done else "")
-                         + f". Results in {cfg.result_dir_for(run_dir, JOB_NEXTFLOW)}\n"
+                         + f". Results in {where}\n"
                          + "-" * 72 + "\n")
 
         def say(line: str) -> None:
@@ -3999,17 +4122,18 @@ class Watcher:
                     if u["status"] != "waiting":
                         continue
                     node = None
-                    if cfg.nextflow_nodes:
+                    if self._well_nodes(job, recipe):
                         taken = {a.get("sent_to") for a in active.values()}
-                        node = next((c for c in cfg.nextflow_nodes if c not in taken), None)
+                        node = next((c for c in self._well_nodes(job, recipe) if c not in taken), None)
                         if node is None:
                             break
                     try:
-                        u.update(self._submit_nextflow_well(run_dir, n, u, node), status="queued")
+                        u.update(self._submit_nextflow_well(run_dir, n, u, node, job, recipe), status="queued")
                     except slurm_backend.SlurmError as exc:
                         u.update(status="failed", error=(
                             f"the cluster may or may not have taken it ({exc}); check the cluster queue "
-                            f"for a job named mea-nf-{n} before analysing it again" if exc.uncertain
+                            f"for a job named {self.WELL_JOB_PREFIX[job]}{n} before analysing it again"
+                            if exc.uncertain
                             else f"the cluster did not take it: {exc}"))
                         say(f"{n}: not sent — {u['error']}")
                         continue
@@ -4048,7 +4172,7 @@ class Watcher:
                         except slurm_backend.SlurmError:
                             pass
                 if state in slurm_backend.TERMINAL or state == "LOST":
-                    self._end_nextflow_well(run_dir, n, u, state, st, node, unit_log(n), say)
+                    self._end_nextflow_well(run_dir, n, u, state, st, node, unit_log(n), say, job, recipe)
             progress = self._nextflow_progress(units)
             # Count from the first well that started, including after a restart.
             if first_start is None:
@@ -4074,7 +4198,7 @@ class Watcher:
                      + ". Finished wells are kept; queue the date again to retry the rest.")
         say(f"{len(units) - len(failed) - len(left)} of {len(units)} well(s) done"
             + (f", {len(failed)} failed" if failed else "") + (f", {len(left)} not sent" if left else ""))
-        self._conclude(run_dir, JOB_NEXTFLOW, key, label, 0 if not stall else 1, stall, log_path, started)
+        self._conclude(run_dir, job, key, label, 0 if not stall else 1, stall, log_path, started)
         return False
 
     @staticmethod
@@ -4089,7 +4213,8 @@ class Watcher:
                 "detail": f"wells: {', '.join(words)}"}
 
     def _end_nextflow_well(self, run_dir: Path, unit: str, u: dict, state: str, st: dict,
-                           node: Optional[str], log: Path, say: Callable[[str], None]) -> None:
+                           node: Optional[str], log: Path, say: Callable[[str], None],
+                           job: str = JOB_NEXTFLOW, recipe: Optional[dict] = None) -> None:
         """One well's job has ended: its outcome, and its results copied here."""
         out = self._cluster_out(u["token"])
         rc: Optional[int] = None
@@ -4100,8 +4225,12 @@ class Watcher:
             if state in ("COMPLETED", "FAILED") and code.split(":")[0].isdigit():
                 rc = int(code.split(":")[0])
         self._sweep_left_scratch(run_dir, node, u["token"], log, rc)
-        copied = self._pull_cluster_results(run_dir, out, JOB_NEXTFLOW)
-        bundle = Path(self.cfg.result_dir_for(run_dir, JOB_NEXTFLOW)) / "bundles" / f"{unit}.exported"
+        copied = self._pull_cluster_results(run_dir, out, job)
+        base = Path(self.cfg.result_dir_for(run_dir, job))
+        complete = (lambda: custom_lane.complete_unit(base / recipe["folder"] / unit, unit)) \
+            if job == JOB_CUSTOM else \
+            (lambda: nextflow_lane.complete_bundle(base / "bundles" / f"{unit}.exported", unit))
+        reports = (f"{recipe['folder']}/{unit}/logs/" if job == JOB_CUSTOM else f"nextflow/{u['token']}/")
         error = None
         if u.get("stalled"):
             error = u["stalled"]
@@ -4109,6 +4238,8 @@ class Watcher:
             error = f"the cluster no longer knows job {u['job_id']}, and it left no outcome"
         elif rc in slurm_backend.EXIT_SAY:
             error = slurm_backend.EXIT_SAY[rc]
+        elif job == JOB_CUSTOM and rc in custom_lane.EXIT_SAY:
+            error = f"{custom_lane.EXIT_SAY[rc]} (logs: {reports})"
         elif rc in nextflow_lane.EXIT_SAY:
             error = nextflow_lane.EXIT_SAY[rc]
         elif state in slurm_backend.SAY_STATE:
@@ -4116,25 +4247,25 @@ class Watcher:
         elif state == "CANCELLED":
             error = "cancelled on the cluster"
         elif rc != 0:
-            error = f"Nextflow stopped with exit code {rc}; its reports are in nextflow/{u['token']}/"
+            error = f"Nextflow stopped with exit code {rc}; its reports are in {reports}"
             try:
                 with log.open("rb") as stream:
                     stream.seek(max(0, log.stat().st_size - 65536))
                     tail = stream.read()
                     if b"Preprocessing incomplete" in tail:
                         error = (f"Nextflow could not prepare this well for spike sorting. "
-                                 f"Check nextflow/{u['token']}/stage-errors.log.")
+                                 f"Check {reports}stage-errors.log.")
                     elif b"CUDA out of memory" in tail:
                         error = (f"The graphics card on {node} ran out of memory. "
                                  "Ask the Pipeline Maintaining Person to check the well before retrying. "
-                                 f"Reports: nextflow/{u['token']}/")
+                                 f"Reports: {reports}")
             except OSError:
                 pass
         if copied is None:
             error = f"results could not be copied from the cluster; they are kept in {out}" + (
                 f" ({error})" if error else "")
-        elif not error and not nextflow_lane.complete_bundle(bundle, unit):
-            error = f"Nextflow did not return a complete result for {unit}. Check the files in {out}."
+        elif not error and not complete():
+            error = f"{JOB_LABELS[job]} did not return a complete result for {unit}. Check the files in {out}."
         else:
             self._remove_cluster_out(out)
         u.update(status="failed" if error else "done", error=error, completed_at=_now(),
@@ -4342,6 +4473,8 @@ class Watcher:
             stall = slurm_backend.EXIT_SAY[rc]
         elif job == JOB_NEXTFLOW and rc in nextflow_lane.EXIT_SAY:
             stall = nextflow_lane.EXIT_SAY[rc]
+        elif job == JOB_CUSTOM and rc in custom_lane.EXIT_SAY:
+            stall = custom_lane.EXIT_SAY[rc]
         elif not stall and state in slurm_backend.SAY_STATE:
             stall = slurm_backend.SAY_STATE[state] + ". Finished wells are kept."
         elif not stall and rc is None and state == "CANCELLED":
@@ -4390,7 +4523,8 @@ class Watcher:
         files = slurm_backend.listing(src)
         if not files:
             return 0
-        dest = Path(self.cfg.nextflow_output_dir if job == JOB_NEXTFLOW else self.cfg.output_dir)
+        dest = Path(self.cfg.nextflow_output_dir if job == JOB_NEXTFLOW
+                    else self.cfg.custom_output_dir if job == JOB_CUSTOM else self.cfg.output_dir)
         try:
             self._mirror(src, dest)
         except SummaryError as exc:
@@ -4471,7 +4605,7 @@ class Watcher:
                             started = datetime.fromisoformat(e["started_at"]).timestamp()
                         except ValueError:
                             started = None
-                    if job == JOB_NEXTFLOW:
+                    if job in WELL_JOBS:
                         detached = self._run_nextflow(
                             run_dir, key, label, Path(e.get("log") or self._log_path_for(run_dir, job)),
                             adopt=True)
@@ -4530,12 +4664,14 @@ class Watcher:
 
     def _jobs_for_lane(self, folder: Path, lane: str) -> list[str]:
         jobs = [j for j in self.jobs_for(folder) if j in LANES[lane]]
-        if JOB_NEXTFLOW in LANES[lane] and find_recordings(
-                folder, self.cfg.h5_glob, self.cfg.subfolder_for(JOB_NEXTFLOW)):
-            jobs.append(JOB_NEXTFLOW)
+        for job in WELL_JOBS:
+            if job in LANES[lane] and find_recordings(
+                    folder, self.cfg.h5_glob, self.cfg.subfolder_for(job)):
+                jobs.append(job)
         return jobs
 
-    def inspect_folders(self, paths: list[str], lane: str = "standard") -> list[dict]:
+    def inspect_folders(self, paths: list[str], lane: str = "standard",
+                        recipe: Optional[dict] = None) -> list[dict]:
         """What would happen to each folder if it were queued now.
 
         Lets the UI show "already analysed" before anything is started, rather
@@ -4559,7 +4695,7 @@ class Watcher:
             for job in jobs:
                 key = self.state_key(d.resolve(), job)
                 st = self.state.status(key)
-                prev = self.previous_analysis(d, job)
+                prev = self.previous_analysis(d, job, recipe)
                 row["jobs"].append({"job": job, "label": JOB_LABELS.get(job, job),
                                     "status": st or "new",
                                     "already_done": st in self.TERMINAL,
@@ -4569,10 +4705,13 @@ class Watcher:
             out.append(row)
         return out
 
-    def previous_analysis(self, run_dir: Path, job: str) -> Optional[dict]:
+    def previous_analysis(self, run_dir: Path, job: str,
+                          recipe: Optional[dict] = None) -> Optional[dict]:
         """The last finished analysis of this folder: who started it, when
         it finished, and where its results are (and whether they still are).
-        None if it was never analysed to the end."""
+        None if it was never analysed to the end. A custom pipeline counts
+        only with the same `recipe` (steps and settings): another recipe's
+        results are no reason to skip the date."""
         key = self.state_key(Path(run_dir).resolve(), job)
         entry = self.state.get(key)
         prev = None
@@ -4599,6 +4738,14 @@ class Watcher:
             units = entry.get("nf_units") or {}
             exists = (all((bundles / f"{unit}.exported" / "bundle.json").is_file() for unit in units)
                       if units else any(bundles.glob("*.exported/bundle.json")))
+        if job == JOB_CUSTOM:
+            ran = (prev.get("settings") or {}).get("recipe") or entry.get("recipe") or {}
+            if recipe is None or ran.get("folder") != recipes.folder_name(recipe):
+                return None
+            out = str(Path(out) / ran["folder"]) if out else out
+            units = entry.get("nf_units") or {}
+            exists = bool(out) and (all((Path(out) / unit / "done.json").is_file() for unit in units)
+                                    if units else any(Path(out).glob("*/done.json")))
         return {"by": prev.get("started_by") or entry.get("started_by"),
                 "email": prev.get("started_by_email") or entry.get("started_by_email"),
                 "finished": prev.get("completed_at") or entry.get("completed_at"),
@@ -4622,7 +4769,8 @@ class Watcher:
                       on_complete: Optional[Callable[[dict], None]] = None,
                       user: Optional[dict] = None, priority: bool = False,
                       redo: bool = False, note: str = "", batch_id: Optional[str] = None,
-                      earlier: frozenset = frozenset(), lane: str = "standard") -> dict:
+                      earlier: frozenset = frozenset(), lane: str = "standard",
+                      recipe: Optional[dict] = None) -> dict:
         """Queue folders for analysis, and track them as one batch.
 
         Folders already analysed are skipped unless `rerun` is asked for: a
@@ -4636,20 +4784,24 @@ class Watcher:
         beginning ("Redo every well").
 
         `lane`: the Bench's own analyses ("standard"), Varda's Nextflow
-        pipeline on the Network recordings ("nextflow"), or both (LANES).
+        pipeline on the Network recordings ("nextflow"), both (LANES), or a
+        custom pipeline ("custom", with its `recipe`).
         """
         if lane not in LANES:
             raise ValueError(f"unknown lane {lane!r}")
+        if lane == "custom" and not recipe:
+            raise ValueError("a custom pipeline needs its recipe")
         self.place_report_instructions()
         with self._queue_lock:
             return self._queue_folders(paths, rerun, on_complete, user, priority, redo, note,
-                                       batch_id, earlier, lane)
+                                       batch_id, earlier, lane, recipe)
 
     def _queue_folders(self, paths: list[str], rerun: bool,
                        on_complete: Optional[Callable[[dict], None]],
                        user: Optional[dict], priority: bool = False,
                        redo: bool = False, note: str = "", batch_id: Optional[str] = None,
-                       earlier: frozenset = frozenset(), lane: str = "standard") -> dict:
+                       earlier: frozenset = frozenset(), lane: str = "standard",
+                       recipe: Optional[dict] = None) -> dict:
         """`batch_id` and `earlier`: a batch a restart cut short, carried on. Its
         jobs that ended before the restart (`earlier`) are still reported with it."""
         batch_id = batch_id or f"batch-{int(time.time())}-{len(self._batches) + 1}"
@@ -4670,13 +4822,19 @@ class Watcher:
             for job in jobs:
                 key = self.state_key(d.resolve(), job)
                 status = self.state.status(key)
+                ran = self.state.get(key).get("recipe") if job == JOB_CUSTOM else None
+                if (ran and recipe and status in self.TERMINAL
+                        and ran.get("folder") != recipes.folder_name(recipe)):
+                    # Another pipeline's run, finished or failed: this one is new.
+                    self.state.reset(key)
+                    status = None
                 if status in ("detected", "dispatched", "running", "queued"):
                     by = self.state.get(key).get("started_by")
                     skipped.append({"path": str(d), "job": job,
                                     "reason": f"already {status}"
                                               + (f" — started by {by}" if by else "")})
                     continue
-                prev = self.previous_analysis(d, job)
+                prev = self.previous_analysis(d, job, recipe)
                 gone = bool(prev) and not prev["output_exists"]
                 # Held, interrupted or waiting: this is the date's own unfinished
                 # run being continued (Resume), not a repeat of an earlier one.
@@ -4717,7 +4875,8 @@ class Watcher:
                               batch_report=bool(on_complete or self.on_batch_done),
                               detail=(note or "queued by hand") + (" as priority" if priority else "")
                               + (", every well from the beginning"
-                                 if redo and q["job"] == JOB_NETWORK else ""))
+                                 if redo and q["job"] == JOB_NETWORK else ""),
+                              recipe=recipe if q["job"] == JOB_CUSTOM else None)
 
         return {"batch": batch_id if queued else None,
                 "queued": queued, "skipped": skipped}
@@ -4768,11 +4927,11 @@ class Watcher:
             if key in self._hand_queued:
                 self._hand_queued.discard(key)
                 return
-        if key.endswith(f"::{JOB_NEXTFLOW}"):
+        if key.rsplit("::", 1)[-1] in WELL_JOBS:
             return
         folder = key.split("::")[0]
         entries = {k: e for k, e in self.state.all().items()
-                   if k.split("::")[0] == folder and not k.endswith(f"::{JOB_NEXTFLOW}")}
+                   if k.split("::")[0] == folder and k.rsplit("::", 1)[-1] not in WELL_JOBS}
         if any(e.get("status") in self.IN_FLIGHT for e in entries.values()):
             return
         if not any(e.get("status") == "done" for e in entries.values()):

@@ -53,6 +53,15 @@ class HistoryTest(unittest.TestCase):
         self.state.update(K, detail="late")
         self.assertEqual(len(self.runs()), 1)
 
+    def test_a_custom_pipeline_keeps_the_recipe_it_ran_with(self):
+        k = "/nas/IPN/260821::custom"
+        recipe = {"id": "r1", "name": "Mix", "steps": {"prepare": "nextflow"}, "folder": "Mix-abc123"}
+        self.state.update(k, status="dispatched", job="custom", job_label="Custom pipeline: Mix", recipe=recipe)
+        r = self.h.get(self.h.current_run_id(k))
+        self.assertEqual(r["settings"], {"spike_sorting": False, "recipe": recipe})
+        self.state.update(K, status="dispatched", job="network", recipe=None)
+        self.assertNotIn("recipe", self.h.get(self.h.current_run_id(K))["settings"])
+
     def test_heartbeat_is_not_a_step(self):
         self.state.update(K, status="dispatched"); self.state.update(K, status="running")
         for t in ("30s", "1m", "1h 2m"):

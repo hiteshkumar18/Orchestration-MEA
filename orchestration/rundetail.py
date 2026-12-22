@@ -273,7 +273,7 @@ def parse_log_file(path: Optional[str], job: str, finished: bool) -> Optional[di
     if hit and hit[0] == sig:
         return hit[1]
     text = Path(path).read_text(errors="ignore")
-    if job == "nextflow":
+    if job in ("nextflow", "custom"):
         res = {}
     else:
         res = parse_job_log(text, finished) if job == "network" else parse_activity_log(text)
@@ -342,6 +342,12 @@ def outputs(output_dir: Optional[str], folder: str, job: str, log: Optional[str]
         for sub, label in (("bundles", "Nextflow results"), ("nextflow", "Nextflow reports")):
             items.append({"label": label, "path": str(Path(output_dir) / sub), "bytes": None,
                           "count": 1, "unit": "folder"})
+        reports = []
+    elif job == "custom":
+        # The recipe's folder of the date: one folder per well, done.json in each finished one.
+        n, b = _tree(Path(output_dir), "done.json")
+        items.append({"label": "Custom pipeline results", "path": str(output_dir), "count": n,
+                      "unit": "wells", "bytes": b})
         reports = []
     elif job == "network":
         n, b = _tree(root / date, "network_results.json")
