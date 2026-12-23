@@ -66,7 +66,8 @@ from mea_repo import (  # noqa: E402
 )
 import native_picker  # noqa: E402
 from watcher import (  # noqa: E402
-    JobConfig, Watcher, DEFAULT_WORK_DIR, JOB_CUSTOM, JOB_LABELS, JOB_NEXTFLOW, LANES, WELL_JOBS,
+    JobConfig, Watcher, DEFAULT_WORK_DIR, JOB_AXON, JOB_CUSTOM, JOB_LABELS, JOB_NEXTFLOW, LANES,
+    WELL_JOBS,
     check_watch_folder, find_recordings, has_finished_marker, list_h5, ListingTimeout,
     path_is_within, same_path, true_case,
 )
@@ -74,6 +75,7 @@ import handoff  # noqa: E402
 import backfill  # noqa: E402
 import recipes  # noqa: E402
 import first_look  # noqa: E402
+import axon_lane  # noqa: E402
 import lifecycle  # noqa: E402
 from accounts import Accounts  # noqa: E402
 
@@ -338,6 +340,9 @@ class ConfigPayload(BaseModel):
     # Custom pipelines (recipes) for dates picked by hand. None keeps what is set.
     custom_enabled: Optional[bool] = None
     custom_output_dir: Optional[str] = None
+    # Axonal tracking for dates picked by hand. None keeps what is set.
+    axon_enabled: Optional[bool] = None
+    axon_output_dir: Optional[str] = None
 
 
 CLUSTER_FIELDS = ("executor", "slurm_nodes", "slurm_nas_here", "slurm_cpus", "slurm_mem_gb",
@@ -345,7 +350,7 @@ CLUSTER_FIELDS = ("executor", "slurm_nodes", "slurm_nas_here", "slurm_cpus", "sl
 BACKFILL_FIELDS = ("backfill_enabled", "backfill_sheet", "backfill_min_free_gb",
                    "backfill_first", "backfill_skip")
 NEXTFLOW_FIELDS = ("nextflow_enabled", "nextflow_output_dir", "nextflow_max_jobs",
-                   "custom_enabled", "custom_output_dir")
+                   "custom_enabled", "custom_output_dir", "axon_enabled", "axon_output_dir")
 
 
 class BrowsePayload(BaseModel):
@@ -388,7 +393,7 @@ class QueuePayload(BaseModel):
     priority: bool = False     # ahead of every regular date still waiting
     redo: bool = False         # every well from the beginning, not only unfinished ones
     auto_handoff: Optional[bool] = None   # None = use the saved setting
-    lane: str = "standard"     # "standard", "nextflow" (Varda's pipeline), "both" or "custom"
+    lane: str = "standard"     # "standard", "nextflow" (Varda's pipeline), "both", "custom" or "axon"
     recipe_id: Optional[str] = None   # the saved custom pipeline, for lane "custom"
     # Resume or finish a custom pipeline's date with the recipe it was added
     # with (kept with the run), even if the saved one has changed since.
@@ -472,6 +477,7 @@ def api_get_config():
         **{k: getattr(cfg, k) for k in CLUSTER_FIELDS + BACKFILL_FIELDS + NEXTFLOW_FIELDS},
         "nextflow_problems": cfg.nextflow_problems() if cfg.nextflow_enabled else [],
         "custom_problems": cfg.custom_problems() if cfg.custom_enabled else [],
+        "axon_problems": cfg.axon_problems() if cfg.axon_enabled else [],
         "nextflow_import_ready": cfg.nextflow_import_ready,
         "slurm_client": cfg.slurm_client,
         "cluster_ready": os.access(cfg.slurm_client, os.X_OK),
@@ -1369,8 +1375,8 @@ def api_overview():
             d = _run_detail(hist.get(rid), light=True)
             (master_running if r.get("backfill") else running).append(d)
             age = d.get("last_output_age_s")
-            # Nextflow sends heartbeats to each well’s log, not the date log.
-            if r.get("job") != JOB_NEXTFLOW and age is not None and age > stall_s / 2:
+            # Jobs per well send heartbeats to each well’s log, not the date log.
+            if r.get("job") not in WELL_JOBS and age is not None and age > stall_s / 2:
                 attention.append({"level": "warn", "kind": "quiet", "run_id": rid,
                                   "project": d["project"], "date": d["date"], "job": d["job"],
                                   "text": f"No new log output for {age // 60} min — may be stuck"
@@ -1818,9 +1824,10 @@ def _resume_pending_reports() -> None:
 
 def _batch_handoff(batch: dict) -> None:
     """Report a finished batch. Runs on its own thread. The standard report
-    reads the Bench's own results, so Nextflow runs are not part of it."""
+    reads the Bench's own results, so Nextflow and axonal tracking runs are
+    not part of it."""
     folders = sorted({k.split("::")[0] for k in batch.get("keys", [])
-                      if not k.endswith(f"::{JOB_NEXTFLOW}")})
+                      if not k.endswith((f"::{JOB_NEXTFLOW}", f"::{JOB_AXON}"))})
     if folders:
         _report_folders(folders, f"Batch {batch['id']}")
 
@@ -1835,7 +1842,8 @@ def _date_handoff(folder: str) -> None:
 def _recipe_for(payload: QueuePayload) -> Optional[dict]:
     """The saved recipe a custom-pipeline request names; None for the other lanes."""
     if payload.lane not in LANES:
-        raise HTTPException(400, "Choose MEA Orchestration, Nextflow, both pipelines or a custom pipeline.")
+        raise HTTPException(400, "Choose MEA Orchestration, Nextflow, both pipelines, a custom pipeline or "
+                                 "axonal tracking.")
     if payload.lane != "custom":
         return None
     if payload.keep_recipe and len(payload.folders) == 1:
@@ -1870,6 +1878,10 @@ def api_queue(payload: QueuePayload, request: Request):
         problems = watcher.cfg.nextflow_problems()
         if problems:
             raise HTTPException(400, {"errors": problems})
+    if JOB_AXON in LANES[payload.lane]:
+        problems = watcher.cfg.axon_problems()
+        if problems:
+            raise HTTPException(400, {"errors": problems})
     if recipe is not None:
         problems = watcher.cfg.custom_problems(recipe)
         if problems:
@@ -1883,6 +1895,7 @@ def api_queue(payload: QueuePayload, request: Request):
     if res["queued"]:
         _audit(request, "queued for analysis" + (" again" if payload.rerun else "")
                + {"standard": "", "nextflow": " with Nextflow", "both": " and with Nextflow",
+                  "axon": " for axonal tracking",
                   "custom": f" with the custom pipeline “{(recipe or {}).get('name')}”"}[payload.lane]
                + (", every well from the beginning" if payload.redo else "")
                + (" as priority" if payload.priority else ""),
@@ -1894,6 +1907,117 @@ def api_queue(payload: QueuePayload, request: Request):
                           for s in res["skipped"]})
         raise HTTPException(409, "Nothing was queued.\n" + "\n".join(reasons))
     return res
+
+
+# --------------------------------------------------------------------------- #
+# Routes — axonal tracking (axon_lane.py)
+# --------------------------------------------------------------------------- #
+_axon_results: dict[str, tuple[int, Optional[dict]]] = {}     # well folder -> (done.json's mtime, its numbers)
+
+
+def _axon_result(folder: Path) -> Optional[dict]:
+    """axon_lane.well_result, read again only when the well was analysed again."""
+    try:
+        when = (folder / "done.json").stat().st_mtime_ns
+    except OSError:
+        return None
+    hit = _axon_results.get(str(folder))
+    if hit is None or hit[0] != when:
+        hit = _axon_results[str(folder)] = (when, axon_lane.well_result(folder))
+    return hit[1]
+
+
+@app.get("/api/axons")
+def api_axons():
+    """Every date given to axonal tracking, newest recording first, with its wells.
+
+    From the state file and the wells' small result files: the recordings are
+    not read."""
+    w = get_watcher()
+    cfg = w.cfg
+    dates = []
+    for key, e in w.state.all().items():
+        if not key.endswith(f"::{JOB_AXON}"):
+            continue
+        folder = Path(key.split("::")[0])
+        out = Path(e.get("output_dir") or cfg.result_dir_for(folder, JOB_AXON))
+        wells = []
+        for unit, u in (e.get("nf_units") or {}).items():
+            rel = Path(u.get("rel") or "")
+            wells.append({"unit": unit, "chip": rel.parts[0] if len(rel.parts) > 1 else "",
+                          "run": rel.parent.name, "well": u.get("well"), "status": u.get("status"),
+                          "step": u.get("step"), "node": u.get("node"), "error": u.get("error"),
+                          "result": _axon_result(out / unit)})
+        dates.append({"path": key, "folder": str(folder), "date": folder.name, "project": cfg.project_of(folder),
+                      "status": e.get("status"), "detail": e.get("error") or e.get("detail"),
+                      "started_by": e.get("started_by"),
+                      "wells": sorted(wells, key=lambda x: (x["chip"], x["run"], x["well"] or ""))})
+    dates.sort(key=lambda d: (d["date"], d["project"]), reverse=True)
+    return {"enabled": cfg.axon_enabled, "output_dir": cfg.axon_output_dir, "dates": dates,
+            "problems": cfg.axon_problems() if cfg.axon_enabled else []}
+
+
+@app.post("/api/axons/remove")
+def api_axons_remove(payload: RunKeyPayload, request: Request):
+    """Take a date off the axonal tracking list. A waiting one leaves the line
+    first; a running one must be put on hold. Results are not touched."""
+    w = get_watcher()
+    status = w.state.get(payload.path).get("status")
+    if not payload.path.endswith(f"::{JOB_AXON}") or status is None:
+        raise HTTPException(404, "This date is not on the axonal tracking list.")
+    if status == "running":
+        raise HTTPException(409, "This date is being analysed. Put it on hold on the Progress page first.")
+    if status in w.IN_FLIGHT:
+        w.hold([payload.path])
+        until = time.time() + 15
+        while w.state.get(payload.path).get("status") in w.IN_FLIGHT:
+            if time.time() > until:
+                raise HTTPException(409, "It is leaving the line. Try again in a minute.")
+            time.sleep(0.2)
+    w.state.reset(payload.path)
+    if w.history is not None:
+        w.history.close_open(payload.path, "removed from the axonal tracking list")
+    _audit(request, "removed from the axonal tracking list", _dates([payload.path]))
+    return {"ok": True}
+
+
+def _axon_well(project: str, date: str, unit: str) -> Path:
+    """One well's results folder; 404 when there is none."""
+    root = Path(get_watcher().cfg.axon_output_dir or "/nonexistent")
+    if not all(first_look.valid_project(x) for x in (project, date, unit)):
+        raise HTTPException(404, "Results not found")
+    folder = root / project / date / unit
+    if not (folder / "done.json").is_file():
+        raise HTTPException(404, "Results not found")
+    return folder.resolve()
+
+
+@app.get("/api/axons/results/{project}/{date}/{unit}")
+def api_axons_results(project: str, date: str, unit: str):
+    """One well's numbers and its neurons."""
+    folder = _axon_well(project, date, unit)
+    result = axon_lane.well_result(folder)
+    if result is None:
+        raise HTTPException(404, "Results not found")
+    try:
+        rows = [] if "skipped" in result else axon_lane.neurons(folder)
+    except (OSError, KeyError, ValueError):
+        raise HTTPException(500, "The table of this well's neurons could not be read.")
+    return {"result": result, "neurons": rows, "folder": str(folder),
+            "picture": (folder / "all_axons.png").is_file()}
+
+
+@app.get("/api/axons/file/{project}/{date}/{unit}/{rel:path}")
+def api_axons_file(project: str, date: str, unit: str, rel: str):
+    """A picture or the table of one well, only from under its results folder."""
+    base = _axon_well(project, date, unit)
+    try:
+        p = (base / rel).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(404, "File not found")
+    if not p.is_relative_to(base) or not p.is_file():
+        raise HTTPException(403, "Not a file of this well's results")
+    return FileResponse(p, filename=f"{unit}-{p.name}" if p.suffix == ".csv" else None)
 
 
 # --------------------------------------------------------------------------- #

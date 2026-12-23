@@ -27,6 +27,7 @@
   --ink:oklch(17% 0 0); --ink-2:oklch(31% 0 0); --muted:oklch(47% 0 0);
   --rule:oklch(90.5% .004 100); --rule-2:oklch(83% .004 100); --rule-strong:var(--ink);
   --cool:oklch(49% .13 252); --cool-soft:oklch(95% .025 252);
+  --axon:oklch(48% .15 300); --axon-soft:oklch(95.5% .028 300);
   --ok:oklch(48% .09 188); --ok-soft:oklch(94.5% .04 190); --ok-ink:oklch(30% .05 190);
   --bad:oklch(51% .16 28); --bad-soft:oklch(95.5% .025 28); --bad-ink:oklch(36% .12 28);
   --warn:oklch(52% .11 70); --warn-soft:oklch(95.5% .045 85); --warn-ink:oklch(36% .08 65);
@@ -48,6 +49,7 @@
   --ink:oklch(95% .005 250); --ink-2:oklch(84% .008 250); --muted:oklch(71% .01 250);
   --rule:oklch(30% .01 250); --rule-2:oklch(40% .012 250); --rule-strong:oklch(55% .012 250);
   --cool:oklch(77% .12 245); --cool-soft:oklch(29% .05 245);
+  --axon:oklch(80% .11 300); --axon-soft:oklch(29% .06 300);
   --ok:oklch(78% .11 178); --ok-soft:oklch(27% .04 180); --ok-ink:oklch(86% .08 178);
   --bad:oklch(71% .16 25); --bad-soft:oklch(26% .045 25); --bad-ink:oklch(86% .07 25);
   --warn:oklch(82% .14 80); --warn-soft:oklch(29% .05 80); --warn-ink:oklch(90% .08 85);
@@ -62,6 +64,7 @@
   --ink:oklch(95% .005 250); --ink-2:oklch(84% .008 250); --muted:oklch(71% .01 250);
   --rule:oklch(30% .01 250); --rule-2:oklch(40% .012 250); --rule-strong:oklch(55% .012 250);
   --cool:oklch(77% .12 245); --cool-soft:oklch(29% .05 245);
+  --axon:oklch(80% .11 300); --axon-soft:oklch(29% .06 300);
   --ok:oklch(78% .11 178); --ok-soft:oklch(27% .04 180); --ok-ink:oklch(86% .08 178);
   --bad:oklch(71% .16 25); --bad-soft:oklch(26% .045 25); --bad-ink:oklch(86% .07 25);
   --warn:oklch(82% .14 80); --warn-soft:oklch(29% .05 80); --warn-ink:oklch(90% .08 85);
@@ -552,12 +555,29 @@ details.adv[open]>summary .chev{transform:rotate(90deg)}
   background:linear-gradient(107deg,var(--panel) 28%,var(--tint));color:var(--ink-2);
   box-shadow:0 4px 10px #14294106;transition:border-color .15s,box-shadow .15s}
 .pipe.nf{--accent:var(--cool);--tint:var(--cool-soft)}
+.pipe.ax{--accent:var(--axon);--tint:var(--axon-soft)}
 .pipe:hover:enabled{border-color:var(--accent);box-shadow:0 6px 22px color-mix(in srgb,var(--accent) 13%,transparent)}
 .pipe:disabled{cursor:default;filter:grayscale(1)}
 .pipe strong{color:var(--ink);font-size:clamp(22px,2.25vw,28px);font-weight:600;line-height:1.15;letter-spacing:-.035em}
 .pipe-tag{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.09em;color:var(--accent)}
 .signal-art{position:absolute;right:3%;width:25%;top:50%;transform:translateY(-50%);color:var(--accent);z-index:-1}
 .choose{margin-top:auto;padding-top:12px;color:var(--accent);font-weight:600;display:flex;align-items:center;gap:5px}
+.axopen{display:inline-flex;align-items:center;gap:7px;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
+.axopen:disabled{cursor:default}.axopen:disabled svg{visibility:hidden}
+.axopen svg{transition:transform var(--dur-short)}.axopen[aria-expanded="true"] svg{transform:rotate(90deg)}
+.axacts{text-align:right}
+.tbl tr.sub td:first-child{padding-left:30px}
+.axwells{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}
+.wellb{border:1px solid var(--rule-2);background:var(--panel);color:var(--ink);border-radius:8px;padding:7px 14px;font:inherit;font-weight:500;cursor:pointer}
+.wellb.on{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.wellb small{font-weight:400;opacity:.7;margin-left:6px}
+.axunit{font-size:17px}
+.note{border-left:3px solid var(--cool);background:var(--cool-soft);border-radius:0 8px 8px 0;padding:11px 15px;margin-bottom:20px;font-size:14px}
+.axgrid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:22px;align-items:start}
+.fig{margin:0;border:1px solid var(--rule);border-radius:var(--r);background:var(--panel);padding:12px;position:sticky;top:12px}
+.fig img{display:block;width:100%;border-radius:6px;background:#fff}
+.fig figcaption{font-size:13px;color:var(--muted);margin-top:8px}
+.axonly{display:flex;gap:7px;align-items:center;font-size:13.5px;cursor:pointer}
 .start .both{display:flex;margin:8px auto;color:var(--cool)}
 .pipeline-choice{margin-bottom:14px;background:var(--panel);padding:16px;border:1px solid var(--rule);border-radius:var(--r)}
 .pipeline-choice label{font-weight:600}
