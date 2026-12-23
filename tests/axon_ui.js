@@ -16,7 +16,8 @@ const DATES=[
   date('260928','done',[well(0,'done',{result:OK}),well(1,'done',{result:{skipped:'Almost no signal in this well.'}}),well(2,'done',{result:{...OK,neurons:1200,axons:1}})]),
   date('260927','failed',[well(0,'done',{result:OK}),well(1,'failed',{error:'tracking the axons failed'})],{detail:'1 of 2 well(s) failed'}),
 ];
-const NEURONS=[{unit:'7',status:'axon',spikes:9120,branches:3,length_um:812.4,velocity_m_s:0.45,picture:true},
+const NEURONS=[{unit:'6',status:'no axon',spikes:700,branches:0,length_um:null,velocity_m_s:null,picture:false},
+  {unit:'7',status:'axon',spikes:9120,branches:3,length_um:812.4,velocity_m_s:0.45,picture:true},
   {unit:'8',status:'no axon',spikes:500,branches:0,length_um:null,velocity_m_s:null,picture:false},
   {unit:'9',status:'too few spikes',spikes:40,branches:0,length_um:null,velocity_m_s:null,picture:false}];
 
@@ -117,6 +118,7 @@ const ON={executor:'slurm',axon_enabled:true,axon_output_dir:'/out-ax',axon_prob
   check(a.txt().includes('How to read this.')&&a.txt().includes('Middle speed')&&a.txt().includes('0.44 m/s')&&a.txt().includes('736 µm'),'its numbers');
   check(a.$('.fig img')?.getAttribute('src').endsWith('/u_well000/all_axons.png'),'the picture of every axon');
   check(['Axon found','No axon seen','Too few spikes'].every(x=>a.$('.axgrid table').textContent.includes(x)),'every neuron with its result');
+  check(a.$('.axgrid tbody tr').textContent.startsWith('7'),'those with an axon first');
   a.click(a.btn(/^Picture$/)); await wait(200);
   check(a.$('.fig img')?.getAttribute('src').endsWith('/units/unit_7/footprint.png'),'one neuron’s picture');
   a.click(a.$('.axonly input')); await wait(200);
@@ -125,6 +127,13 @@ const ON={executor:'slurm',axon_enabled:true,axon_output_dir:'/out-ax',axon_prob
   check(a.txt().includes('Almost no signal in this well. Skipped.')&&!a.$('.axgrid'),'a skipped well says why');
   a.click(a.btn(/All dates/)); await wait(200);
   check(a.txt().includes('Every date'),'and back to the list');
+
+  // Several recordings on one date: a line each, opening on the first well with an axon.
+  const at=(run,i,axons)=>({...well(i,'done',{result:{...OK,axons}}),run,unit:`r${run}_well00${i}`});
+  const m=page('axons',ON,[],[date('260926','done',[at('000009',0,0),at('000009',1,5),at('000010',0,7)])]); await wait(1200);
+  m.click(m.btn(/Results/)); await wait(400);
+  check(m.gets.includes('/api/axons/results/B6J_09092026_PVS/260926/r000009_well001'),'opens on the first well with an axon');
+  check(m.all('.axwells').length===2&&m.all('.axrun')[1].textContent==='Recording 000010'&&m.all('.wellb')[0].textContent==='Well 10 axons','each recording on its own line');
 
   // Progress: a row of its own beside the same date's Network analysis.
   const base={folder:P+'/260930',run:'260930',started_by:'Ana'};
@@ -137,7 +146,7 @@ const ON={executor:'slurm',axon_enabled:true,axon_output_dir:'/out-ax',axon_prob
     {...base,path:P+'/260929::axon',folder:P+'/260929',date:'260929',job:'axon',status:'dispatched',line_position:1}]); await wait(1200);
   check(q.all('.mach')[1]?.textContent.includes('starts when the running one is finished'),'progress: a free computer says the next date waits for this one');
 
-  const errs=[off,h,bad,s,a,g,q].flatMap(x=>x.errors);
+  const errs=[off,h,bad,s,a,m,g,q].flatMap(x=>x.errors);
   check(!errs.length,'no errors on any page'+(errs[0]?': '+errs[0].slice(0,400):''));
   console.log(fails.length?`\n${fails.length} failed`:'\nall ok');
   process.exit(fails.length?1:0);

@@ -567,7 +567,10 @@ details.adv[open]>summary .chev{transform:rotate(90deg)}
 .axopen svg{transition:transform var(--dur-short)}.axopen[aria-expanded="true"] svg{transform:rotate(90deg)}
 .axacts{text-align:right}
 .tbl tr.sub td:first-child{padding-left:30px}
-.axwells{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}
+.axruns{display:grid;gap:8px;margin-bottom:18px}
+.axwells{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.axrun{min-width:130px;font-size:13.5px;color:var(--muted)}
+.axrun~.wellb{min-width:164px;padding:7px 10px;text-align:left}
 .wellb{border:1px solid var(--rule-2);background:var(--panel);color:var(--ink);border-radius:8px;padding:7px 14px;font:inherit;font-weight:500;cursor:pointer}
 .wellb.on{background:var(--ink);color:var(--panel);border-color:var(--ink)}
 .wellb small{font-weight:400;opacity:.7;margin-left:6px}

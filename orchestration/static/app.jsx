@@ -1870,6 +1870,8 @@ const wellName=(w,all)=>[several(all.map(x=>x.chip))&&w.chip,"Well "+(+(/\d+$/.e
 const count=n=>n==null?"–":Number(n).toLocaleString("en-US");
 const speed=v=>v==null?"–":v.toFixed(2);
 const tracked=w=>w.result&&!w.result.skipped;
+// The wells with an answer, one list per recording.
+const byRecording=ws=>{const g=new Map();ws.filter(x=>x.result).forEach(x=>{const k=[x.chip,x.run].join("/");g.set(k,[...(g.get(k)||[]),x]);});return [...g.values()];};
 
 function Axons({user,cfg,toast,ask,goAdd,goProgress}){
   const [d,setD]=useState(null);
@@ -1933,7 +1935,7 @@ function Axons({user,cfg,toast,ask,goAdd,goProgress}){
         <div className="sec-d">{d.dates.length?"Newest first. Open a date to see its wells.":"No date has been added yet"}</div></div>
       {d.dates.length>0&&<div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th><th>Chip</th>
         <th>Wells</th><th className="n">Neurons</th><th className="n">Axon found</th><th>State</th><th/></tr></thead><tbody>
-        {d.dates.map(x=>{const [say,k]=axonSay(x.status), first=x.wells.find(tracked), o=!!open[x.path];return(
+        {d.dates.map(x=>{const [say,k]=axonSay(x.status), first=x.wells.find(w=>tracked(w)&&w.result.axons)||x.wells.find(tracked), o=!!open[x.path];return(
           <React.Fragment key={x.path}><tr>
             <td><button className="axopen" aria-expanded={o} aria-label={`Wells of ${label(x)}`} disabled={!x.wells.length}
                   onClick={()=>setOpen(y=>({...y,[x.path]:!o}))}><Chev s={13}/> {date(x)}</button></td>
@@ -1970,14 +1972,17 @@ function AxonResults({d,unit,pick,onBack}){
     return()=>{gone=true;};},[base]);
   const dt=prettyDate(d.date), w=d.wells.find(x=>x.unit===unit)||{}, s=r?.result;
   const file=rel=>`/api/axons/file/${base}/${rel}`;
-  const rows=(r?.neurons||[]).filter(x=>!only||x.status==="axon");
+  const found=x=>x.status==="axon";
+  const rows=(r?.neurons||[]).filter(x=>!only||found(x)).sort((a,b)=>found(b)-found(a));   // with an axon first
   return (<div className="rise">
     <div className="slots"><button className="btn ghost sm" onClick={onBack}>‹ All dates</button>
       <span><b>{dt.big} {dt.year}</b> · {prettyProject(d.project)}{w.chip?` · Chip ${w.chip}`:""}</span></div>
-    <div className="axwells" role="group" aria-label="Wells">
-      {d.wells.filter(x=>x.result).map(x=><button key={x.unit} className={"wellb"+(x.unit===unit?" on":"")} aria-pressed={x.unit===unit}
-        onClick={()=>pick(x.unit)}>{wellName(x,d.wells)}<small>{x.result.skipped?"nothing to track":`${count(x.result.axons)} axon${x.result.axons===1?"":"s"}`}</small></button>)}
-    </div>
+    <div className="axruns">{byRecording(d.wells).map((ws,i,all)=>{const g=ws[0], name=[several(d.wells.map(x=>x.chip))&&"Chip "+g.chip,"Recording "+g.run].filter(Boolean).join(" · ");return(
+      <div className="axwells" role="group" aria-label={"Wells of "+name} key={name}>
+        {all.length>1&&<span className="axrun">{name}</span>}
+        {ws.map(x=><button key={x.unit} className={"wellb"+(x.unit===unit?" on":"")} aria-pressed={x.unit===unit}
+          onClick={()=>pick(x.unit)}>{wellName(x,ws)}<small>{x.result.skipped?"nothing to track":`${count(x.result.axons)} axon${x.result.axons===1?"":"s"}`}</small></button>)}
+      </div>);})}</div>
     {!r?<div className="skel" style={{height:240}}/>:r.error?<Callout kind="red" icon={<Alert s={17}/>}>{r.error}</Callout>
     :s.skipped?<Callout kind="blue" icon={<Info s={17}/>}>{s.skipped} Skipped.</Callout>:<>
       <div className="tally">

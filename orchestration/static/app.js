@@ -4853,6 +4853,14 @@ const wellName = (w, all) => [several(all.map(x => x.chip)) && w.chip, "Well " +
 const count = n => n == null ? "–" : Number(n).toLocaleString("en-US");
 const speed = v => v == null ? "–" : v.toFixed(2);
 const tracked = w => w.result && !w.result.skipped;
+const byRecording = ws => {
+  const g = new Map();
+  ws.filter(x => x.result).forEach(x => {
+    const k = [x.chip, x.run].join("/");
+    g.set(k, [...(g.get(k) || []), x]);
+  });
+  return [...g.values()];
+};
 function Axons({
   user,
   cfg,
@@ -5033,7 +5041,7 @@ function Axons({
     className: "n"
   }, "Axon found"), React.createElement("th", null, "State"), React.createElement("th", null))), React.createElement("tbody", null, d.dates.map(x => {
     const [say, k] = axonSay(x.status),
-      first = x.wells.find(tracked),
+      first = x.wells.find(w => tracked(w) && w.result.axons) || x.wells.find(tracked),
       o = !!open[x.path];
     return React.createElement(React.Fragment, {
       key: x.path
@@ -5136,7 +5144,8 @@ function AxonResults({
     w = d.wells.find(x => x.unit === unit) || {},
     s = r?.result;
   const file = rel => `/api/axons/file/${base}/${rel}`;
-  const rows = (r?.neurons || []).filter(x => !only || x.status === "axon");
+  const found = x => x.status === "axon";
+  const rows = (r?.neurons || []).filter(x => !only || found(x)).sort((a, b) => found(b) - found(a));
   return React.createElement("div", {
     className: "rise"
   }, React.createElement("div", {
@@ -5145,15 +5154,24 @@ function AxonResults({
     className: "btn ghost sm",
     onClick: onBack
   }, "\u2039 All dates"), React.createElement("span", null, React.createElement("b", null, dt.big, " ", dt.year), " \xB7 ", prettyProject(d.project), w.chip ? ` · Chip ${w.chip}` : "")), React.createElement("div", {
-    className: "axwells",
-    role: "group",
-    "aria-label": "Wells"
-  }, d.wells.filter(x => x.result).map(x => React.createElement("button", {
-    key: x.unit,
-    className: "wellb" + (x.unit === unit ? " on" : ""),
-    "aria-pressed": x.unit === unit,
-    onClick: () => pick(x.unit)
-  }, wellName(x, d.wells), React.createElement("small", null, x.result.skipped ? "nothing to track" : `${count(x.result.axons)} axon${x.result.axons === 1 ? "" : "s"}`)))), !r ? React.createElement("div", {
+    className: "axruns"
+  }, byRecording(d.wells).map((ws, i, all) => {
+    const g = ws[0],
+      name = [several(d.wells.map(x => x.chip)) && "Chip " + g.chip, "Recording " + g.run].filter(Boolean).join(" · ");
+    return React.createElement("div", {
+      className: "axwells",
+      role: "group",
+      "aria-label": "Wells of " + name,
+      key: name
+    }, all.length > 1 && React.createElement("span", {
+      className: "axrun"
+    }, name), ws.map(x => React.createElement("button", {
+      key: x.unit,
+      className: "wellb" + (x.unit === unit ? " on" : ""),
+      "aria-pressed": x.unit === unit,
+      onClick: () => pick(x.unit)
+    }, wellName(x, ws), React.createElement("small", null, x.result.skipped ? "nothing to track" : `${count(x.result.axons)} axon${x.result.axons === 1 ? "" : "s"}`))));
+  })), !r ? React.createElement("div", {
     className: "skel",
     style: {
       height: 240
