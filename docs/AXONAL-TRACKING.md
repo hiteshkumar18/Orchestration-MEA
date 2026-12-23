@@ -22,7 +22,9 @@ Each well's job (`orchestration/axon_lane.py`, which runs `axon_recon.py`):
 1. **Reading the recording.** An AxonTracking scan is many short recordings, each
    with other electrodes, and some electrodes in all of them. The recordings are
    read from the NAS, cleaned, and joined on the shared electrodes. Electrodes that
-   saturate or carry no signal are left out.
+   saturate or carry no signal are left out, and so are recordings shorter than one
+   second. A well with less than 10 seconds left has nothing to track, and the page
+   says so.
 2. **Finding neurons** with Kilosort4 on the shared electrodes, on the graphics
    card. With less than `axon_gpu_free_gb` free it uses the processor, which takes
    longer.

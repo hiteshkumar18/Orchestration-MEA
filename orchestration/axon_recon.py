@@ -32,6 +32,7 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 import numpy as np
 
 MIN_SECONDS = 1.0   # recordings shorter than this are left out (some scans hold empty ones)
+MIN_TOTAL_SECONDS = 10   # a neuron rarely gives the MIN_SPIKES an axon needs in less
 MAX_STUCK = 0.01    # electrodes at an end of the chip's range for more of the time than this are left out
 MIN_SHARED = 32     # fewer shared electrodes than this cannot be sorted sensibly
 # The rules of an axon, tested on spikes they had not seen (control_final.py).
@@ -44,7 +45,7 @@ MAX_LATE_MS = 0.2       # largest difference in peak time between the two halves
 COLOURS = ("#2b6cb0", "#c05621", "#2f855a", "#6b46c1", "#b83280", "#0f766e", "#a16207")
 MIN_CONFIRMED = 0.8     # part of a branch's points that must show the same signal in both halves
 # Kilosort4's own words when it finds too few spikes to sort.
-NO_SPIKES = ("No spikes detected", "Wall is empty")
+NO_SPIKES = ("No spikes detected", "Wall is empty", "required by TruncatedSVD", "should be >= n_clusters")
 EXIT_NOTHING = 10       # nothing to track in this well: skipped.json says why
 log = logging.getLogger("axon_recon")
 
@@ -97,6 +98,9 @@ def prepare(h5, well, out, jobs):
     used = [n for n in names if seconds[n] >= MIN_SECONDS]
     if not used:
         raise Nothing("The recordings of this well are empty.")
+    total = sum(seconds[n] for n in used)
+    if total < MIN_TOTAL_SECONDS:
+        raise Nothing(f"Only {total:.1f} seconds of this well's recording can be used; at least {MIN_TOTAL_SECONDS} are needed.")
     common = find_common_electrodes(h5, well, used)
     if common["common_count"] < MIN_SHARED:
         raise Nothing(f"Only {common['common_count']} electrodes are in every recording of this well; at least {MIN_SHARED} are needed.")
