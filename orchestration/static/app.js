@@ -1220,7 +1220,7 @@ function Computers({
       className: "mach-free"
     }, c.slots > 1 ? `${free} slot${free === 1 ? "" : "s"} free` : "Free", React.createElement("span", {
       className: "hint-s"
-    }, waiting ? " · the next date starts in a moment" : " · nothing is waiting")), c.here && scans.length > 0 && React.createElement("div", {
+    }, waiting === "turn" ? " · the next date starts when the running one is finished" : waiting ? " · the next date starts in a moment" : " · nothing is waiting")), c.here && scans.length > 0 && React.createElement("div", {
       className: "hint-s mach-s"
     }, "Activity scan", scans.length === 1 ? "" : "s", " here: ", scans.map(({
       f
@@ -1252,6 +1252,7 @@ function Progress({
   const dateCount = rows => new Set(rows.map(f => f.folder)).size;
   const now = folders.filter(f => folderState(f.jobs) === "running");
   const next = folders.filter(f => folderState(f.jobs) === "dispatched").sort((a, b) => placeInLine(a) - placeInLine(b));
+  const turn = f => ownRow(laneOf(f)) && now.some(x => laneOf(x) === laneOf(f));
   const byProj = {};
   folders.filter(f => !now.includes(f) && !next.includes(f)).forEach(f => {
     (byProj[f.project] = byProj[f.project] || []).push(f);
@@ -1296,7 +1297,7 @@ function Progress({
     host: host,
     limits: limits,
     wells: wells,
-    waiting: next.length > 0,
+    waiting: next.length > 0 && (next.every(turn) ? "turn" : true),
     onLog: onLog
   }), React.createElement("div", {
     className: "sec now-sec"

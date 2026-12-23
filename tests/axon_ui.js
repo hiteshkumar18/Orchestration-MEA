@@ -132,8 +132,12 @@ const ON={executor:'slurm',axon_enabled:true,axon_output_dir:'/out-ax',axon_prob
     {...base,path:P+'/260930::axon',job:'axon',status:'running',step:'1 of 3 wells done',log:'a.log'}]); await wait(1200);
   const line=g.all('.line').find(x=>x.textContent.includes('Axonal tracking'));
   check(g.all('.line').length===2&&line,'progress: its own row');
+  const q=page('progress',{...ON,executor:'slurm',slurm_nodes:[{node:'a'},{node:'b'}]},[
+    {...base,path:P+'/260930::axon',job:'axon',status:'running',nf_units:{u:{status:'running',node:'a'}}},
+    {...base,path:P+'/260929::axon',folder:P+'/260929',date:'260929',job:'axon',status:'dispatched',line_position:1}]); await wait(1200);
+  check(q.all('.mach')[1]?.textContent.includes('starts when the running one is finished'),'progress: a free computer says the next date waits for this one');
 
-  const errs=[off,h,bad,s,a,g].flatMap(x=>x.errors);
+  const errs=[off,h,bad,s,a,g,q].flatMap(x=>x.errors);
   check(!errs.length,'no errors on any page'+(errs[0]?': '+errs[0].slice(0,400):''));
   console.log(fails.length?`\n${fails.length} failed`:'\nall ok');
   process.exit(fails.length?1:0);

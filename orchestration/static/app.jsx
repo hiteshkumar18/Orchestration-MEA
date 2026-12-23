@@ -496,7 +496,8 @@ function Computers({folders,cfg,host,limits,wells,waiting,onLog}){
               {j.log&&<button className="btn ghost sm" onClick={()=>onLog(f)}><Lines s={13}/> Log</button>}
             </div>);})}
           {free>0&&<div className="mach-free">{c.slots>1?`${free} slot${free===1?"":"s"} free`:"Free"}
-            <span className="hint-s">{waiting?" · the next date starts in a moment":" · nothing is waiting"}</span></div>}
+            <span className="hint-s">{waiting==="turn"?" · the next date starts when the running one is finished"
+              :waiting?" · the next date starts in a moment":" · nothing is waiting"}</span></div>}
           {c.here&&scans.length>0&&<div className="hint-s mach-s">Activity scan{scans.length===1?"":"s"} here: {
             scans.map(({f})=>`${label(f)} ${prettyProject(f.project)}`).join(" · ")}</div>}
         </div>);})}
@@ -514,6 +515,8 @@ function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onRe
   const dateCount=rows=>new Set(rows.map(f=>f.folder)).size;
   const now=folders.filter(f=>folderState(f.jobs)==="running");
   const next=folders.filter(f=>folderState(f.jobs)==="dispatched").sort((a,b)=>placeInLine(a)-placeInLine(b));
+  // Nextflow and axonal tracking take one date at a time, however many computers are free.
+  const turn=f=>ownRow(laneOf(f))&&now.some(x=>laneOf(x)===laneOf(f));
   const byProj={};
   folders.filter(f=>!now.includes(f)&&!next.includes(f))
          .forEach(f=>{(byProj[f.project]=byProj[f.project]||[]).push(f);});
@@ -530,7 +533,7 @@ function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onRe
                      onHold={onHold} onResume={onResume} onPriority={onPriority}/>;
   return (<>
     {cfg&&<Computers folders={folders} cfg={cfg} host={host} limits={limits} wells={wells}
-                     waiting={next.length>0} onLog={onLog}/>}
+                     waiting={next.length>0&&(next.every(turn)?"turn":true)} onLog={onLog}/>}
     <div className="sec now-sec">
       <div className="sec-h"><div className="sec-t">Running now</div>
         <div className="sec-d">{now.length?`${dateCount(now)} date${dateCount(now)===1?"":"s"} being analysed`
