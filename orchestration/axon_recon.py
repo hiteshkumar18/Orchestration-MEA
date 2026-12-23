@@ -287,7 +287,7 @@ def plot_well(axons, xy, path):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.collections import LineCollection
-    low, high = xy.min(0) - 40, xy.max(0) + 40
+    low, high = xy.min(0) - 40, xy.max(0) + [40, 150]   # room for the scale under the chip
     w, h = high - low
     fig = plt.figure(figsize=(12, 12 * h / w), dpi=150)
     ax = fig.add_axes([0, 0, 1, 1])
@@ -296,9 +296,9 @@ def plot_well(axons, xy, path):
         ax.add_collection(LineCollection(paths, colors=c, linewidths=1.6, capstyle="round", joinstyle="round"))
         ax.plot(*peak, "o", ms=5, color=c, mec="white", mew=.6)
     bar = 500 if w > 2500 else 200
-    x, y = xy[:, 0].max() - bar - 60, xy[:, 1].max() - 60
+    x, y = xy[:, 0].max() - bar, xy[:, 1].max() + 50
     ax.plot([x, x + bar], [y, y], color="#333", lw=3, solid_capstyle="butt")
-    ax.text(x + bar / 2, y - 25, f"{bar} µm", ha="center", va="bottom", color="#333", fontsize=12)
+    ax.text(x - 25, y, f"{bar} µm", ha="right", va="center", color="#333", fontsize=14)
     ax.set(xlim=(low[0], high[0]), ylim=(high[1], low[1]), aspect="equal")
     ax.axis("off")
     fig.savefig(path, facecolor="white")

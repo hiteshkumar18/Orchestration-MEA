@@ -5194,7 +5194,7 @@ function AxonResults({
   }, "Show every axon"))) : r.picture ? React.createElement(React.Fragment, null, React.createElement("img", {
     src: file("all_axons.png"),
     alt: "Every axon found in this well"
-  }), React.createElement("figcaption", null, "Every axon found in this well. Each colour is one neuron; the dot is where its signal is largest.")) : React.createElement("figcaption", null, "There is no picture for this well.")), React.createElement("div", null, React.createElement("div", {
+  }), React.createElement("figcaption", null, "Every axon found in this well. Each colour is one neuron; the dot is where its signal is largest.")) : React.createElement("figcaption", null, s.axons ? "There is no picture for this well." : "No axon was found in this well, so there is nothing to draw.")), React.createElement("div", null, React.createElement("div", {
     className: "filters"
   }, React.createElement("label", {
     className: "axonly"

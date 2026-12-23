@@ -1993,7 +1993,7 @@ function AxonResults({d,unit,pick,onBack}){
             <figcaption>Neuron {pic}. <button className="btn ghost sm" onClick={()=>setPic(null)}>Show every axon</button></figcaption></>
           :r.picture?<><img src={file("all_axons.png")} alt="Every axon found in this well"/>
             <figcaption>Every axon found in this well. Each colour is one neuron; the dot is where its signal is largest.</figcaption></>
-          :<figcaption>There is no picture for this well.</figcaption>}</figure>
+          :<figcaption>{s.axons?"There is no picture for this well.":"No axon was found in this well, so there is nothing to draw."}</figcaption>}</figure>
         <div>
           <div className="filters"><label className="axonly"><input type="checkbox" checked={only} onChange={e=>setOnly(e.target.checked)}/> Only neurons with an axon</label>
             <a className="btn sm" style={{marginLeft:"auto"}} href={file("neurons.csv")} download>Download table</a></div>
