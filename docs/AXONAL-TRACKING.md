@@ -64,6 +64,12 @@ About 50 MB per well.
 - **One neuron's speed and length are approximate.** See the comparison below:
   compare groups of neurons, not single ones.
 - **Neurons on the same electrode** may be one neuron that Kilosort4 split.
+- **AxonTracking files hold short pieces** around spikes, often about 10 ms, not the
+  time in between. A spike next to a join can blur a neuron's average signal. On the
+  MaxTwo well below, tracking again without those spikes (4% of all) found 72
+  neurons with an axon, and without as many random spikes 77; it found 76 with all of
+  them. The median speed and length stayed the same, so these spikes are kept. One of
+  the axons lost, on a neuron with 35% of its spikes at joins, may not be real.
 
 ## Checked on real recordings (2026-12-22)
 
