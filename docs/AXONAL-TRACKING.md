@@ -97,6 +97,19 @@ same way on different graphics cards: 223 to 232 neurons match between two compu
 Of the matched neurons with an axon on one computer, 88 to 97% have one on the other.
 For one matched neuron, the speed typically differs by 16 to 19% and the length by 22 to 27%.
 
+The MaxOne well on each computer:
+
+| | labtower1 | labtower2 | BenShalomLabServer |
+|---|---|---|---|
+| Neurons | 1,004 | 1,012 | 1,018 |
+| With an axon | 423 | 409 | 416 |
+| Median speed (m/s) | 0.40 | 0.41 | 0.39 |
+| Median length (µm) | 401 | 423 | 392 |
+| Time | 43 min | 55 min | 1 h 50 min |
+
+670 to 694 neurons match between two computers; of those with an axon on one, 87 to 90%
+have one on the other.
+
 Running a well again on the same computer varies just as much. The MaxOne well, run twice on
 labtower1 with the same settings, gave 1,042 and then 1,004 neurons, 430 and 423 with an axon,
 0.41 and 0.40 m/s, and 386 and 401 µm. Of the matched neurons with an axon the first time, 89%
