@@ -1581,7 +1581,7 @@ function AddRecordings({
     value: "build"
   }, "Build a new pipeline\u2026")))) : React.createElement("b", null, "MEA Orchestration"), React.createElement("span", {
     className: "hint"
-  }, lane === "standard" ? "Network analysis and activity scans follow the lab settings." : lane === "nextflow" ? "Sort spikes in Network recordings with KiloSort. Allow several hours per well." : lane === "custom" ? recipe ? `${recipe.summary}. One cluster job per well; results in their own folder.` : "" : lane === "axon" ? "Follow each neuron’s axon in AxonTracking recordings. Allow up to an hour per well." : "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."), nfOn && nfBad && lane !== "custom" && lane !== "axon" && React.createElement("span", {
+  }, lane === "standard" ? "Network analysis and activity scans follow the lab settings." : lane === "nextflow" ? "Sort spikes in Network recordings with KiloSort. Allow several hours per well." : lane === "custom" ? recipe ? `${recipe.summary}. One cluster job per well; results in their own folder.` : "" : lane === "axon" ? "Follow each neuron’s axon in AxonTracking recordings. Allow up to two hours per well." : "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."), nfOn && nfBad && lane !== "custom" && lane !== "axon" && React.createElement("span", {
     role: "status"
   }, "Nextflow is unavailable. ", nfBad), axOn && axBad && React.createElement("span", {
     role: "status"
@@ -5389,7 +5389,7 @@ function PipelineStart({
     onClick: () => choose("axon")
   }, React.createElement(AxonArt, null), React.createElement("span", {
     className: "pipe-tag"
-  }, "AxonTracking recordings"), React.createElement("strong", null, "Axonal tracking"), React.createElement("span", null, "Follow each neuron\u2019s axon across the chip and measure how fast its signal travels. Allow up to an hour per well."), React.createElement("span", {
+  }, "AxonTracking recordings"), React.createElement("strong", null, "Axonal tracking"), React.createElement("span", null, "Follow each neuron\u2019s axon across the chip and measure how fast its signal travels. Allow up to two hours per well."), React.createElement("span", {
     className: "choose"
   }, axProblem ? "Unavailable" : React.createElement(React.Fragment, null, "Choose dates ", React.createElement(Chev, null))))), ax && axProblem && React.createElement("p", {
     role: "status"

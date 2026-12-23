@@ -688,7 +688,7 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane,goPipelines}
       <span className="hint">{lane==="standard"?"Network analysis and activity scans follow the lab settings.":
         lane==="nextflow"?"Sort spikes in Network recordings with KiloSort. Allow several hours per well.":
         lane==="custom"?(recipe?`${recipe.summary}. One cluster job per well; results in their own folder.`:""):
-        lane==="axon"?"Follow each neuron’s axon in AxonTracking recordings. Allow up to an hour per well.":
+        lane==="axon"?"Follow each neuron’s axon in AxonTracking recordings. Allow up to two hours per well.":
         "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."}</span>
       {nfOn&&nfBad&&lane!=="custom"&&lane!=="axon"&&<span role="status">Nextflow is unavailable. {nfBad}</span>}
       {axOn&&axBad&&<span role="status">Axonal tracking is unavailable. {axBad}</span>}
@@ -2066,7 +2066,7 @@ function PipelineStart({cfg,choose,goReports}){
       </button>}
       {ax&&<button className="pipe ax" disabled={!!axProblem} onClick={()=>choose("axon")}>
         <AxonArt/><span className="pipe-tag">AxonTracking recordings</span>
-        <strong>Axonal tracking</strong><span>Follow each neuron’s axon across the chip and measure how fast its signal travels. Allow up to an hour per well.</span>
+        <strong>Axonal tracking</strong><span>Follow each neuron’s axon across the chip and measure how fast its signal travels. Allow up to two hours per well.</span>
         <span className="choose">{axProblem?"Unavailable":<>Choose dates <Chev/></>}</span>
       </button>}
     </div>

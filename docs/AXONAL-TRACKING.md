@@ -13,9 +13,10 @@ projects and the Master Sheet do not use it.
 
 The Bench lists the wells of the date's AxonTracking recordings (reading only the
 well lists) and sends **one Slurm job per well**, one well on each cluster computer
-at a time (labtower1, labtower2 and BenShalomLabServer). Allow up to an hour per
-well. Wells with complete results are kept: queueing the date again sends only the
-others. One axonal tracking date runs at a time.
+at a time (labtower1, labtower2 and BenShalomLabServer). In our tests a MaxTwo well
+took up to half an hour (30 wells: 69 minutes on the three computers together) and a
+MaxOne well 43 minutes to two hours. Wells with complete results are kept: queueing the
+date again sends only the others. One axonal tracking date runs at a time.
 
 Each well's job (`orchestration/axon_lane.py`, which runs `axon_recon.py`):
 
