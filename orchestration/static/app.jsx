@@ -383,7 +383,8 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
   const dt=prettyDate(f.date);
   const net=f.jobs.find(j=>j.job==="network"), scan=f.jobs.find(j=>j.job==="activity");
   const nf=f.jobs.find(j=>j.job==="nextflow"), cp=f.jobs.find(j=>j.job==="custom"), ax=f.jobs.find(j=>j.job==="axon");
-  const well=nf||cp||ax;             // a lane run one cluster job per well
+  const so=f.jobs.filter(j=>isSorter(j.job));
+  const well=nf||cp||ax||so.find(j=>j.status==="failed"||j.status==="running")||so[0];             // a lane run one cluster job per well
   const note=well?plainNote(well):net?plainNote(net):null;
   const busy=st==="running";
   const waiting=f.jobs.filter(j=>j.line_position);
@@ -414,7 +415,8 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
           {net&&scan&&scan.started_by&&scan.started_by!==net.started_by?` · activity scan ${startedBy(scan)}`:""}</div>}
         <div className="lanes">
           {!well&&<strong>MEA Orchestration</strong>}
-          {[["Network",net],["Activity scan",scan],["Nextflow",nf],[pipelineName("custom",null,cp?.recipe),cp],["Axonal tracking",ax]]
+          {[["Network",net],["Activity scan",scan],["Nextflow",nf],[pipelineName("custom",null,cp?.recipe),cp],["Axonal tracking",ax],
+            ...so.map(j=>[jobName(j.job),j])]
             .filter(x=>x[1]).map(([n,j])=>{
             const x=jobInfo(j.status);
             return <span className="lane" key={n}><i className={"dot "+(x.k==="ok"?"ok":x.k==="bad"?"bad":x.k==="run"?"run":x.k==="queue"?"queue":"wait")}/>
@@ -458,7 +460,7 @@ function Computers({folders,cfg,host,limits,wells,waiting,onLog}){
   const slurm=cfg.executor==="slurm";
   const running=folders.flatMap(f=>f.jobs.filter(j=>j.status==="running").map(j=>({f,j})));
   const net=running.filter(x=>x.j.job==="network"), scans=running.filter(x=>x.j.job==="activity");
-  running.filter(x=>x.j.job==="nextflow"||x.j.job==="axon").forEach(({f,j})=>{
+  running.filter(x=>x.j.job==="nextflow"||x.j.job==="axon"||isSorter(x.j.job)).forEach(({f,j})=>{
     Object.entries(j.nf_units||{}).forEach(([unit,u])=>{
       if(u.status==="running")net.push({f,j:{...j,path:unit,worker:u.node||u.sent_to,started_at:u.started_at}});
     });
@@ -488,7 +490,7 @@ function Computers({folders,cfg,host,limits,wells,waiting,onLog}){
           {c.net.map(({f,j})=>{const s=j.job==="network"&&wells[f.folder]?.summary;return(
             <div className="mach-j" key={j.path}>
               <div className="mach-d">{label(f)}</div>
-              <div className="hint-s">{pipelineName(laneOf(f),f)}</div>
+              <div className="hint-s">{isSorter(j.job)?jobName(j.job):pipelineName(laneOf(f),f)}</div>
               <div className="mach-p">{prettyProject(f.project)}</div>
               <div className="hint-s">{j.backfill?"Master Sheet":j.started_by?`started by ${j.started_by}`:""}
                 {j.started_at?` · running ${dur((Date.now()-Date.parse(j.started_at))/1e3)}`:""}</div>
@@ -509,14 +511,14 @@ function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onRe
   // What runs now and what is next are shown on top, so no one has to look
   // for them; a date goes back to its project's place once it has finished.
   // Keep the tally by date, with separate controls for each pipeline.
-  const ownRow=j=>j==="nextflow"||j==="axon"?j:"";
-  folders=folders.flatMap(f=>["","nextflow","axon"].map(row=>({...f,jobs:f.jobs.filter(j=>ownRow(j.job)===row)}))
+  const ownRow=j=>j==="nextflow"||j==="axon"?j:isSorter(j)||j==="sorters"?"sorters":"";
+  folders=folders.flatMap(f=>["","nextflow","axon","sorters"].map(row=>({...f,jobs:f.jobs.filter(j=>ownRow(j.job)===row)}))
     .filter(row=>row.jobs.length));
   const dateCount=rows=>new Set(rows.map(f=>f.folder)).size;
   const now=folders.filter(f=>folderState(f.jobs)==="running");
   const next=folders.filter(f=>folderState(f.jobs)==="dispatched").sort((a,b)=>placeInLine(a)-placeInLine(b));
-  // Nextflow and axonal tracking take one date at a time, however many computers are free.
-  const turn=f=>ownRow(laneOf(f))&&now.some(x=>laneOf(x)===laneOf(f));
+  // Nextflow, axonal tracking and each spike sorter take one date at a time, however many computers are free.
+  const turn=f=>ownRow(laneOf(f))&&now.some(x=>ownRow(laneOf(x))===ownRow(laneOf(f)));
   const byProj={};
   folders.filter(f=>!now.includes(f)&&!next.includes(f))
          .forEach(f=>{(byProj[f.project]=byProj[f.project]||[]).push(f);});
@@ -571,8 +573,17 @@ function Progress({folders,reports,wells,openW,onWells,onLog,onAgain,onHold,onRe
 /* ── Add recordings tab ───────────────────────────────────────────────── */
 // A custom pipeline is named by its recipe: the date's own (f) or the one picked.
 const pipelineName=(lane,f,recipe)=>lane==="custom"?`Custom pipeline “${(recipe||f?.jobs?.find(j=>j.recipe)?.recipe)?.name||"?"}”`:
-  ({standard:"MEA Orchestration",nextflow:"Nextflow",both:"MEA Orchestration + Nextflow",axon:"Axonal tracking"})[lane];
-const laneOf=f=>f.jobs.length&&f.jobs.every(j=>j.job==="custom")?"custom":["nextflow","axon"].includes(f.jobs[0]?.job)?f.jobs[0].job:"standard";
+  ({standard:"MEA Orchestration",nextflow:"Nextflow",both:"MEA Orchestration + Nextflow",axon:"Axonal tracking",
+    kilosort:"Spike sorting with Kilosort",lupin:"Spike sorting with Lupin",sorters:"Spike sorting with Kilosort and Lupin"})[lane];
+const SORTER={kilosort:"Kilosort",lupin:"Lupin"}, isSorter=j=>j in SORTER;
+const laneOf=f=>f.jobs.length&&f.jobs.every(j=>j.job==="custom")?"custom":["nextflow","axon"].includes(f.jobs[0]?.job)?f.jobs[0].job:
+  f.jobs.length&&f.jobs.every(j=>isSorter(j.job))?(f.jobs.length>1?"sorters":f.jobs[0].job):"standard";
+// How the neurons are found for dates picked by hand: "standard" is the Settings' own way.
+const sortChoices=cfg=>cfg.driver_options?.skip_spikesorting===false
+  ?[["standard","Kilosort","Standard, as set in Settings"],["lupin","Lupin","Results in their own folder"],
+    ["sorters","Both, to compare","Side by side, in their own folder"]]
+  :[["standard","Spike detection only","As set in Settings"],["kilosort","Kilosort","The lab’s usual sorter"],
+    ["lupin","Lupin","Kept more neurons in the lab’s tests"],["sorters","Both, to compare","Side by side, well by well"]];
 function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane,goPipelines}){
   const watched=(projects||[]).filter(p=>p.exists!==false);
   const first=(watched.find(p=>!p.paused)||watched[0])?.path||"";
@@ -582,13 +593,17 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane,goPipelines}
   const [sel,setSel]=useState({});
   const [again,setAgain]=useState(false);
   const [prio,setPrio]=useState(false);
-  // "standard", "nextflow", "both", "axon", or "recipe:<id>" for a saved custom pipeline.
+  // "standard", "nextflow", "both", "axon", "kilosort", "lupin", "sorters", or
+  // "recipe:<id>" for a saved custom pipeline.
   const [pick,setPick]=useState(()=>initialLane?.startsWith("recipe:")?(cfg.custom_enabled?initialLane:"standard")
-    :initialLane==="axon"?(cfg.axon_enabled?"axon":"standard"):cfg.nextflow_enabled?initialLane:"standard");
+    :initialLane==="axon"?(cfg.axon_enabled?"axon":"standard")
+    :isSorter(initialLane)||initialLane==="sorters"?(cfg.sorting_enabled?initialLane:"standard"):cfg.nextflow_enabled?initialLane:"standard");
   const lane=pick.startsWith("recipe:")?"custom":pick, recipeId=lane==="custom"?pick.slice(7):null;
   const nfOn=!!cfg?.nextflow_enabled, nfBad=(cfg?.nextflow_problems||[]).join(" ");
   const cpOn=!!cfg?.custom_enabled, cpBad=(cfg?.custom_problems||[]).join(" ");
   const axOn=!!cfg?.axon_enabled, axBad=(cfg?.axon_problems||[]).join(" ");
+  const soOn=!!cfg?.sorting_enabled, soBad=(cfg?.sorting_problems||[]).join(" ");
+  const sorts=isSorter(lane)||lane==="sorters";
   const [saved,setSaved]=useState([]);
   useEffect(()=>{if(cpOn)api("/api/recipes").then(d=>setSaved(d.recipes||[])).catch(()=>{});},[cpOn]);
   const recipe=saved.find(r=>r.id===recipeId);
@@ -644,14 +659,14 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane,goPipelines}
   const chosenDone=chosen.filter(done).length;
   const eligible=p=>!info[p]||info[p].jobs?.length>0;
   const fresh=(entries||[]).filter(x=>eligible(x.path)&&!done(x.path)&&x.finished!==false);
-  const unavailable=lane==="custom"?(!cpOn||!!cpBad||!recipe):lane==="axon"?(!axOn||!!axBad):lane!=="standard"&&(!nfOn||!!nfBad);
+  const unavailable=lane==="custom"?(!cpOn||!!cpBad||!recipe):lane==="axon"?(!axOn||!!axBad):sorts?(!soOn||!!soBad):lane!=="standard"&&(!nfOn||!!nfBad);
 
   const go=async()=>{
     if(unavailable||checking||busy)return;
     if(chosenDone&&again&&!(await ask({title:"Analyse again?",ok:"Analyse again",
       body:`${chosenDone} of these dates were already analysed. ${lane==="nextflow"?"Nextflow keeps finished wells.":
         lane==="custom"?"Wells with complete results of this pipeline are kept.":
-        lane==="axon"?"Axonal tracking keeps finished wells.":"This can replace MEA Orchestration results."}\n\n`+
+        lane==="axon"?"Axonal tracking keeps finished wells.":sorts?"Wells that are already sorted are kept.":"This can replace MEA Orchestration results."}\n\n`+
         chosen.filter(done).map(p=>`${prettyDate(p.split("/").pop()).big} ${prettyDate(p.split("/").pop()).year}\n`+
           prevLines(p).map(l=>"  • "+l).join("\n")).join("\n\n")})))return;
     setBusy(true);
@@ -662,7 +677,7 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane,goPipelines}
       const sk=r.skipped||[];
       const nf=r.queued.some(q=>q.job==="nextflow"), own=r.queued.some(q=>q.job!=="nextflow");
       toast(`${n} date${n===1?"":"s"} added`+(prio?" as priority":"")+
-        " for "+(lane==="custom"?pipelineName("custom",null,recipe):lane==="axon"?pipelineName("axon"):pipelineName(nf?(own?"both":"nextflow"):"standard")),(prio?"They go ahead of every regular date still waiting. ":"They will be analysed in order. ")+"Follow them under Progress."+
+        " for "+(lane==="custom"?pipelineName("custom",null,recipe):lane==="axon"||sorts?pipelineName(lane).replace(/^S/,"s"):pipelineName(nf?(own?"both":"nextflow"):"standard")),(prio?"They go ahead of every regular date still waiting. ":"They will be analysed in order. ")+"Follow them under Progress."+
         (sk.length?`\n\nNot added:\n`+sk.map(x=>`${x.path.split("/").pop()} ${x.job?jobName(x.job):""} — ${x.reason}`).join("\n"):""));
       setSel({});setPrio(false);onQueued();
     }catch(e){toast("Nothing was added",e.message,"error");}
@@ -674,7 +689,7 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane,goPipelines}
       <div className="sec-d">Choose a project and tick the recording dates you want to analyse.</div></div>
     <div className="pipeline-choice">
       {nfOn||cpOn||axOn?<label title={nfBad||"Choose how to analyse the selected dates"}>Pipeline
-        <select className="sel" aria-label="Pipeline" value={pick} disabled={busy}
+        <select className="sel" aria-label="Pipeline" value={sorts?"standard":pick} disabled={busy}
           onChange={e=>{if(e.target.value==="build"){goPipelines();return;}setPick(e.target.value);setAgain(false);}}>
           <option value="standard">MEA Orchestration</option>
           {nfOn&&<option value="nextflow" disabled={!!nfBad}>Nextflow</option>}
@@ -685,14 +700,21 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane,goPipelines}
             {recipeId&&!recipe&&<option value={pick}>Loading…</option>}
             <option value="build">Build a new pipeline…</option></optgroup>}
         </select></label>:<b>MEA Orchestration</b>}
-      <span className="hint">{lane==="standard"?"Network analysis and activity scans follow the lab settings.":
+      <span className="hint">{sorts?"Sort the spikes of Network recordings into neurons. The activity scan is not run.":lane==="standard"?"Network analysis and activity scans follow the lab settings.":
         lane==="nextflow"?"Sort spikes in Network recordings with KiloSort. Allow several hours per well.":
         lane==="custom"?(recipe?`${recipe.summary}. One cluster job per well; results in their own folder.`:""):
         lane==="axon"?"Follow each neuron’s axon in AxonTracking recordings. Allow up to two hours per well.":
         "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."}</span>
-      {nfOn&&nfBad&&lane!=="custom"&&lane!=="axon"&&<span role="status">Nextflow is unavailable. {nfBad}</span>}
+      {nfOn&&nfBad&&lane!=="custom"&&lane!=="axon"&&!sorts&&<span role="status">Nextflow is unavailable. {nfBad}</span>}
       {axOn&&axBad&&<span role="status">Axonal tracking is unavailable. {axBad}</span>}
       {lane==="custom"&&cpBad&&<span role="status">Custom pipelines are unavailable. {cpBad}</span>}
+      {soOn&&(lane==="standard"||sorts)&&<div className="sortpick" role="radiogroup" aria-label="Spike sorting">
+        <span className="sortpick-l">Spike sorting</span>
+        {sortChoices(cfg).map(([k,l,h])=><label key={k} className={"sortopt"+(pick===k?" on":"")}>
+          <input type="radio" name="sorter" value={k} checked={pick===k} disabled={busy||(k!=="standard"&&!!soBad)}
+            onChange={()=>{setPick(k);setAgain(false);}}/>
+          <span><b>{l}</b><small>{h}</small></span></label>)}
+        {soBad&&<span role="status">The choice of sorter is unavailable. {soBad}</span>}</div>}
     </div>
     <div className="card" style={{marginBottom:18}}><div className="card-b" style={{display:"flex",gap:12,alignItems:"center",flexWrap:"wrap"}}>
       <Folder s={18}/><div style={{flex:"1 1 220px",minWidth:0}}>
@@ -756,7 +778,7 @@ function AddRecordings({projects,cfg,toast,ask,onQueued,initialLane,goPipelines}
             {prevLines(p).map((l,i)=><div key={i} className="mono-s">{l}</div>)}</div>)}
           <label style={{display:"flex",gap:8,alignItems:"center",marginTop:6,fontSize:13,cursor:"pointer"}}>
             <input type="checkbox" checked={again} onChange={e=>setAgain(e.target.checked)}/>
-            {lane==="nextflow"||lane==="custom"||lane==="axon"?"Check for missing wells again. Finished wells are kept.":"Run MEA Orchestration again for completed dates"}</label></div>}
+            {lane==="nextflow"||lane==="custom"||lane==="axon"||sorts?"Check for missing wells again. Finished wells are kept.":"Run MEA Orchestration again for completed dates"}</label></div>}
       </div>
       <b>{pipelineName(lane,null,recipe)}</b>
       <label className="prio-pick" title="Priority dates are analysed before every regular date still waiting. Nothing already running is stopped.">
@@ -1263,6 +1285,22 @@ function ClusterSettings({cfg,setT,shared,toast,sorting}){
             {cfg.axon_enabled&&(cfg.axon_problems||[]).length>0&&<div style={{marginTop:10}}>
               <Callout kind="amber" icon={<Alert s={17}/>}>{cfg.axon_problems.join(" ")}</Callout></div>}
           </div>}
+          {"sorting_enabled" in cfg&&<div style={{marginTop:22}}>
+            <Switch id="so" checked={!!cfg.sorting_enabled} onChange={v=>setT("sorting_enabled",v)}
+                    label="Offer a choice of spike sorter for dates added by hand"
+                    hint="Kilosort, Lupin, or both to compare, under Add recordings. It only runs on dates someone picks, and never replaces the usual results."/>
+            {cfg.sorting_enabled&&<div className="row2" style={{marginTop:10}}>
+              <div className="f"><label className="f-l" htmlFor="cl-soout">Spike sorting results folder</label>
+                <input id="cl-soout" className="inp mono" value={cfg.sorting_output_dir||""} onChange={e=>setT("sorting_output_dir",e.target.value)}/>
+                <span className="hint-s">One folder for Kilosort and one for Lupin; in each, &lt;project&gt;/&lt;date&gt;.</span></div>
+            </div>}
+            {cfg.sorting_enabled&&<div style={{marginTop:10}}>
+              <Switch id="sodup" checked={Number(cfg.kilosort_dup_fix_ms)>0} onChange={v=>setT("kilosort_dup_fix_ms",v?0.3:0)}
+                      label="Remove spikes Kilosort counted twice"
+                      hint="Kilosort sometimes lists one spike twice, and the quality check then turns good neurons away. Used only for dates sorted with this choice. Dates already sorted are sorted again when they are added again."/></div>}
+            {cfg.sorting_enabled&&(cfg.sorting_problems||[]).length>0&&<div style={{marginTop:10}}>
+              <Callout kind="amber" icon={<Alert s={17}/>}>{cfg.sorting_problems.join(" ")}</Callout></div>}
+          </div>}
         </>}
       </div></div>
     </div>);
@@ -1460,9 +1498,9 @@ const RUN_SAY={done:["Done","ok"],failed:["Failed","bad"],interrupted:["Interrup
   preempted:["Paused for someone's date","wait"],running:["Analysing","run"],
   dispatched:["Starting","queue"],queued:["In line","queue"],detected:["Found (test mode)","wait"]};
 const runSay=st=>RUN_SAY[st]||[st||"—","wait"];
-const jobName=j=>j==="nextflow"?"Nextflow":j==="custom"?"Custom pipeline":j==="axon"?"Axonal tracking":"MEA Orchestration · "+(j==="activity"?"Activity scan":"Network analysis");
+const jobName=j=>j==="nextflow"?"Nextflow":j==="custom"?"Custom pipeline":j==="axon"?"Axonal tracking":isSorter(j)?`Spike sorting · ${SORTER[j]}`:"MEA Orchestration · "+(j==="activity"?"Activity scan":"Network analysis");
 // Analyses with one cluster job per well.
-const WELL_JOBS=["nextflow","axon"];
+const WELL_JOBS=["nextflow","axon","kilosort","lupin"];
 // The watcher's once-a-minute "still running" note; not a step.
 const HEARTBEAT=/^running .+ · last log output .+ ago$/;
 const goRun=id=>{if(id)location.hash="run/"+id;};
@@ -1555,7 +1593,7 @@ function HistoryTable({fixedLimit}){
       <select className="sel" value={f.project} onChange={e=>setF({...f,project:e.target.value})} aria-label="Project">
         <option value="">All projects</option>{(data.projects||[]).map(p=><option key={p} value={p}>{prettyProject(p)}</option>)}</select>
       <select className="sel" value={f.job} onChange={e=>setF({...f,job:e.target.value})} aria-label="Analysis">
-        <option value="">All analyses</option>{["network","activity","nextflow","axon"].map(j=><option key={j} value={j}>{jobName(j)}</option>)}</select>
+        <option value="">All analyses</option>{["network","activity",...WELL_JOBS].map(j=><option key={j} value={j}>{jobName(j)}</option>)}</select>
       <select className="sel" value={f.status} onChange={e=>setF({...f,status:e.target.value})} aria-label="Outcome">
         <option value="">Any outcome</option><option value="done">Done</option><option value="failed">Failed</option>
         <option value="interrupted">Interrupted</option><option value="held">On hold</option><option value="preempted">Paused for someone's date</option><option value="running,dispatched,queued">Running or starting</option></select>
@@ -2018,6 +2056,140 @@ function AxonResults({d,unit,pick,onBack}){
   </div>);
 }
 
+/* ── Spike sorting tab: what each sorter made of a date ────────────────── */
+const TURNED={"Low Presence":"Silent for part of the recording","High Contam":"Mixed with another neuron","Low FR":"Too few spikes",
+  "Low Amp":"Signal too small","Duplicate":"The same neuron twice"};
+const sortedBy=(w,s)=>{const r=w.sorters[s]?.result;return r&&!r.skipped?r:null;};
+const sum=(ws,s,k)=>{const r=ws.map(w=>w.sorters[s]?.result).filter(Boolean);return r.length?r.reduce((a,b)=>a+(b[k]||0),0):null;};
+const keptOf=(kept,found)=>found==null?"–":<><b>{count(kept)}</b> <span className="hint-s">of {count(found)}</span></>;
+
+function Sorting({user,cfg,toast,ask,goAdd,goProgress}){
+  const [d,setD]=useState(null);
+  const [open,setOpen]=useState({});
+  const [seen,setSeen]=useState(null);       // null: the list; {folder, unit}: one well side by side
+  const [busy,setBusy]=useState(false);
+  const load=useCallback(()=>{if(!document.hidden)api("/api/sorting").then(setD)
+    .catch(e=>setD(x=>x||{error:e.message,dates:[]}));},[]);
+  useEffect(()=>{load();const t=setInterval(load,5000);return()=>clearInterval(t);},[load]);
+  if(!d) return <div className="skel" style={{height:240}}/>;
+  const at=seen&&d.dates.find(x=>x.folder===seen.folder);
+  if(at) return <SortedWell d={at} unit={seen.unit} pick={unit=>setSeen({folder:at.folder,unit})} onBack={()=>setSeen(null)}/>;
+  const act=async(fn,...say)=>{setBusy(true);
+    try{await fn();toast(...say);load();}catch(e){toast("Could not do that",e.message,"error");}finally{setBusy(false);}};
+  const label=x=>{const dt=prettyDate(x.date);return`${dt.big} ${dt.year}`.trim();};
+  const runs=x=>Object.entries(x.runs);
+  const state=x=>folderState(runs(x).map(([,r])=>r));
+  const laneFor=js=>js.length>1?"sorters":js[0];
+  const again=(x,js)=>act(()=>api("/api/queue",{method:"POST",body:JSON.stringify({folders:[x.folder],lane:laneFor(js),rerun:true})}),
+    `${label(x)} is back in line`,"Finished wells are kept; only the others run.");
+  const remove=async x=>{
+    if(!(await ask({title:`Remove ${label(x)}?`,ok:"Remove",
+      body:"It is taken off this list and will not be sorted. Nothing is deleted. You can add it again under Add recordings."})))return;
+    act(async()=>{for(const [,r] of runs(x))await api("/api/sorting/remove",{method:"POST",body:JSON.stringify({path:r.path})});},
+      `${label(x)} removed`,"Nothing was deleted.");};
+  const off=!cfg.sorting_enabled, bad=(d.problems||[]).join(" ");
+  const now=d.dates.filter(x=>state(x)==="running"), dates=k=>`${k} date${k===1?"":"s"}`;
+  const inLine=d.dates.filter(x=>state(x)==="dispatched").length;
+  const date=x=>{const dt=prettyDate(x.date);return <><b>{dt.big}</b> <span className="hint-s">{dt.year}</span></>;};
+  const wellsDone=(x,s)=>x.wells.filter(w=>w.sorters[s]?.status==="done").length;
+  return (<div className="rise">
+    <div className="slots">
+      <span className={"dot "+(now.length?"run":off||bad?"wait":"ok")}/>Spike sorting · {now.length?`Analysing ${dates(now.length)}`
+        :off?"Off. Turn it on in Settings → Where analyses run.":inLine?`${dates(inLine)} waiting`:"Nothing is being analysed"}
+      <span style={{marginLeft:"auto",display:"flex",gap:8}}>
+        {now.length>0&&<button className="btn" onClick={goProgress}>View progress</button>}
+        <button className="btn ink" disabled={off||!!bad} onClick={goAdd}>Choose dates</button></span>
+    </div>
+    {d.error&&<div style={{marginBottom:18}}><Callout kind="red" icon={<Alert s={17}/>}>{d.error}</Callout></div>}
+    {bad&&<div style={{marginBottom:18}}><Callout kind="amber" icon={<Alert s={17}/>}>{bad}</Callout></div>}
+    <div className="note"><b>Neurons kept</b> passed the lab’s quality check. The check is the same for both sorters. Dates here were sorted
+      because someone chose a sorter; the usual results are not changed.</div>
+
+    {d.dates.length===0?<div className="ledger"><div className="empty"><div className="empty-t">No date has been sorted yet</div>
+      <div className="empty-d">Under Add recordings, choose Kilosort, Lupin, or both to compare.</div></div></div>
+    :<div className="tw"><table className="tbl"><thead><tr><th>Recording date</th><th>Project</th><th>Chip</th>
+        <th className="n">Kilosort kept</th><th className="n">Lupin kept</th><th>State</th><th/></tr></thead><tbody>
+        {d.dates.map(x=>{const st=state(x), [say,k]=st==="dispatched"?["Waiting","wait"]:axonSay(st), o=!!open[x.folder];
+          const first=x.wells.find(w=>sortedBy(w,"kilosort")||sortedBy(w,"lupin"));
+          const left=runs(x).filter(([,r])=>["failed","held","interrupted"].includes(r.status)).map(([j])=>j);
+          const why=runs(x).filter(([,r])=>r.status==="failed"&&r.detail);return(
+          <React.Fragment key={x.folder}><tr>
+            <td><button className="axopen" aria-expanded={o} aria-label={`Wells of ${label(x)}`} disabled={!x.wells.length}
+                  onClick={()=>setOpen(y=>({...y,[x.folder]:!o}))}><Chev s={13}/> {date(x)}</button></td>
+            <td>{prettyProject(x.project)}</td><td>{[...new Set(x.wells.map(w=>w.chip).filter(Boolean))].join(", ")||"–"}</td>
+            {Object.keys(SORTER).map(s=><td className="n" key={s}>{!x.runs[s]?<span className="hint-s">not run</span>:<>
+              {keptOf(sum(x.wells,s,"kept"),sum(x.wells,s,"found"))}
+              {x.runs[s].status!=="done"&&x.wells.length>0&&<div className="hint-s">{wellsDone(x,s)} of {x.wells.length} wells done</div>}</>}</td>)}
+            <td><span className={"stamp "+k}>{say}</span></td>
+            <td className="axacts">
+              {first&&<button className="btn sm" onClick={()=>setSeen({folder:x.folder,unit:first.unit})}>{x.runs.kilosort&&x.runs.lupin?"Compare":"Results"}</button>}
+              {left.length>0&&st!=="running"&&<button className="btn ghost sm" disabled={!user||busy||off||!!bad}
+                onClick={()=>again(x,left)}>{st==="failed"?"Try again":"Resume"}</button>}
+              {(k==="wait"||k==="bad")&&<button className="btn ghost sm" disabled={!user||busy} onClick={()=>remove(x)}>Remove</button>}</td></tr>
+            {why.map(([j,r])=><tr className="sub" key={j}><td colSpan="7" className="hint-s">{SORTER[j]}: {r.detail}</td></tr>)}
+            {o&&x.wells.map(w=><tr className="sub" key={w.unit}><td colSpan="3">{wellName(w,x.wells)}</td>
+              {Object.keys(SORTER).map(s=>{const u=w.sorters[s], r=u?.result;return <td className="n" key={s}>{!u?"–"
+                :r?.skipped?<span className="hint-s">No neurons</span>:r?keptOf(r.kept,r.found)
+                :<span className="hint-s">{u.status==="failed"?"Failed":u.status==="running"?u.step||"Starting":"Waiting"}</span>}</td>;})}
+              <td className="hint-s">{Object.keys(SORTER).map(s=>w.sorters[s]?.status==="failed"&&w.sorters[s].error).filter(Boolean).join(" ")}</td>
+              <td className="axacts">{(sortedBy(w,"kilosort")||sortedBy(w,"lupin"))&&
+                <button className="btn ghost sm" onClick={()=>setSeen({folder:x.folder,unit:w.unit})}>Open</button>}</td></tr>)}
+          </React.Fragment>);})}
+      </tbody></table></div>}
+  </div>);
+}
+
+// One well, one column per sorter: the numbers, why units were turned away, the picture.
+function SortedWell({d,unit,pick,onBack}){
+  const [r,setR]=useState(null);
+  const base=[d.project,d.date,unit].map(encodeURIComponent).join("/");
+  const at=d.wells.find(x=>x.unit===unit)||{sorters:{}};
+  const ready=Object.keys(SORTER).filter(s=>at.sorters[s]?.result).join();   // read again when the other one finishes
+  useEffect(()=>{let gone=false;setR(null);
+    api("/api/sorting/results/"+base).then(x=>{if(!gone)setR(x);}).catch(e=>{if(!gone)setR({error:e.message});});
+    return()=>{gone=true;};},[base,ready]);
+  const dt=prettyDate(d.date), both=Object.keys(SORTER).filter(s=>d.runs[s]);
+  const res=s=>r?.sorters?.[s]?.result, has=s=>res(s)&&!res(s).skipped;
+  const file=(s,rel)=>`/api/sorting/file/${s}/${base}/${rel}`;
+  const val=(s,f)=>{const x=res(s);return !x?"Not ready":x.skipped?"–":f(x);};
+  const num=(v,k=2,u="")=>v==null?"–":Number(v).toFixed(k)+u;
+  const ROWS=[["Neurons kept",x=><b className="big">{count(x.kept)}</b>],["Found before the quality check",x=>count(x.found)],
+    ["Firing rate, middle neuron",x=>num(x.firing_rate_hz,2," per second")],
+    ["Signal size, middle neuron",x=>x.amplitude_uv==null?"–":num(Math.abs(x.amplitude_uv),0," µV")],
+    ["Network bursts",x=>x.bursts?num(x.bursts.per_min,1," per minute"):"–"],
+    ["Burst length, average",x=>x.bursts?num(x.bursts.duration_s,2," seconds"):"–"],
+    ["Time to find the neurons",x=>x.seconds==null?"–":dur(x.seconds)],["Computer",x=>x.computer||"–"],
+    ["Version",x=>x.version?`${x.label} ${x.version}`+(x.dup_fix_ms?", spikes counted twice removed":""):"–"]];
+  const rules=[...new Set(both.flatMap(s=>has(s)?Object.keys(res(s).turned_away):[]))];
+  return (<div className="rise">
+    <div className="slots"><button className="btn ghost sm" onClick={onBack}>‹ All dates</button>
+      <span><b>{dt.big} {dt.year}</b> · {prettyProject(d.project)}{at.chip?` · Chip ${at.chip}`:""}</span></div>
+    <div className="axwells" role="group" aria-label="Wells" style={{marginBottom:18}}>
+      {d.wells.map(w=><button key={w.unit} className={"wellb"+(w.unit===unit?" on":"")} aria-pressed={w.unit===unit}
+        disabled={!both.some(s=>w.sorters[s]?.result)} onClick={()=>pick(w.unit)}>{wellName(w,d.wells)}<small>{
+          both.map(s=>{const x=w.sorters[s]?.result;return !x?"…":x.skipped?0:x.kept;}).join(" | ")} kept</small></button>)}</div>
+    {!r?<div className="skel" style={{height:240}}/>:r.error?<Callout kind="red" icon={<Alert s={17}/>}>{r.error}</Callout>:<>
+      {both.filter(s=>res(s)?.skipped).map(s=><div key={s} style={{marginBottom:12}}><Callout kind="blue" icon={<Info s={17}/>}>{res(s).skipped}.</Callout></div>)}
+      {r.same!=null&&<div className="note"><b>{count(r.same)} of the kept neurons {r.same===1?"is":"are"} the same in both.</b> The
+        others were kept by one sorter only. A higher number is not always better: open the pictures and the signals to judge.</div>}
+      <div className="tw" style={{marginBottom:20}}><table className="tbl cmp"><thead><tr><th/>{both.map(s=><th key={s}>{SORTER[s]}</th>)}</tr></thead><tbody>
+        {ROWS.map(([l,f])=><tr key={l}><td>{l}</td>{both.map(s=><td key={s}>{val(s,f)}</td>)}</tr>)}
+        {rules.length>0&&<tr className="cmp-h"><td colSpan={both.length+1}>Turned away by the quality check (one can fail more than one rule)</td></tr>}
+        {rules.map(k=><tr key={k}><td>{TURNED[k]||k}</td>{both.map(s=><td key={s}>{val(s,x=>count(x.turned_away[k]||0))}</td>)}</tr>)}
+      </tbody></table></div>
+      <div className="cmpgrid">{both.map(s=>has(s)&&<figure className="fig cmpfig" key={s}>
+        <figcaption><b>{SORTER[s]}</b>: every kept neuron’s spikes in the first minute, and the network bursts</figcaption>
+        {r.sorters[s].pictures.raster?<a href={file(s,r.sorters[s].pictures.raster)} target="_blank" rel="noopener">
+          <img src={file(s,r.sorters[s].pictures.raster)} alt={`Spikes and bursts found with ${SORTER[s]}`}/></a>
+          :<div className="hint">There is no picture for this well.</div>}
+        <div className="cmpfiles">{[["waveforms_grid.pdf","Signals of each neuron"],["metrics_curated.xlsx","Table of kept neurons"],
+          ["rejection_log.xlsx","Table of those turned away"]].filter(([n])=>r.sorters[s].files.includes(n)).map(([n,l])=>
+          <a key={n} className="btn sm" href={file(s,n)} target="_blank" rel="noopener">{l}</a>)}</div>
+        <div className="hint-s mono" style={{marginTop:10,overflowWrap:"anywhere"}}>{r.sorters[s].folder}</div>
+      </figure>)}</div></>}
+  </div>);
+}
+
 // Decorative illustrations only. Run progress below always comes from the bench.
 function SignalArt({sorted}){
   return <svg className="signal-art" aria-hidden="true" viewBox="0 0 180 120">
@@ -2126,6 +2298,7 @@ function Dashboard({user,cfg,choose,goReports,goProgress,goSettings,goMaster,toa
       <span className="hint-s">· MEA Orchestration · Network analyses {ov.executor==="slurm"?"on the lab cluster":"running"} {act.network||0} of {lim.network||1} · Activity scans {act.activity||0} of {lim.activity||1}</span>
       {cfg.nextflow_enabled&&<span className="hint-s">· Nextflow · {act.nextflow||0} of 1 date</span>}
       {cfg.axon_enabled&&<span className="hint-s">· Axonal tracking · {act.axon||0} of 1 date</span>}
+      {cfg.sorting_enabled&&<span className="hint-s">· Kilosort · {act.kilosort||0} of 1 date · Lupin · {act.lupin||0} of 1 date</span>}
     </div>
 
     <div className="sec">
@@ -2298,6 +2471,9 @@ function RunDetail({id,onLog,onBack}){
           :d.job==="axon"?<dl className="kv"><dt>Pipeline</dt><dd>Axonal tracking</dd>
           <dt>Spike sorting</dt><dd>KiloSort 4</dd>
           <dt>Results</dt><dd className="mono">{d.output_dir||"See the log"}</dd></dl>
+          :isSorter(d.job)?<dl className="kv"><dt>Pipeline</dt><dd>MEA Orchestration, with a chosen sorter</dd>
+          <dt>Spike sorting</dt><dd>{SORTER[d.job]}{d.job==="kilosort"&&Number(st.kilosort_dup_fix_ms)>0?" · spikes counted twice are removed":""}</dd>
+          <dt>Results</dt><dd className="mono">{d.output_dir||"See the log"}</dd></dl>
           :Object.keys(st).length===0?<div className="hint">Not recorded for this run (it happened before history was kept).</div>:
         <dl className="kv">
           <dt>Spike sorting</dt><dd>{st.spike_sorting?"On":"Off (spike detection only)"}</dd>
@@ -2319,7 +2495,7 @@ function App({user,onSignOut}){
   const [cfg,setCfg]=useState(null);
   const [status,setStatus]=useState(null);
   const [fatal,setFatal]=useState("");
-  const VIEWS=["dashboard","progress","add","pipelines","reports","old","axons","settings"];
+  const VIEWS=["dashboard","progress","add","pipelines","reports","old","sorting","axons","settings"];
   const [tab,setTab]=useState(()=>{const h=location.hash.slice(1);
     if(VIEWS.includes(h))return h;
     try{const t=localStorage.getItem("mea-tab");return VIEWS.includes(t)?t:"dashboard";}catch(e){return"dashboard";}});
@@ -2432,7 +2608,8 @@ function App({user,onSignOut}){
 
   const runs=status?.runs||[];
   const active=(status?.active_jobs?.network||0)+(status?.active_jobs?.activity||0)+(status?.active_jobs?.nextflow||0)
-    +(status?.active_jobs?.custom||0)+(status?.active_jobs?.axon||0);
+    +(status?.active_jobs?.custom||0)+(status?.active_jobs?.axon||0)
+    +(status?.active_jobs?.kilosort||0)+(status?.active_jobs?.lupin||0);
   const watching=!!status?.running;
   const projects=status?.projects||cfg.watch_dirs||[];
   const watchingN=projects.filter(p=>!p.paused).length;
@@ -2465,6 +2642,8 @@ function App({user,onSignOut}){
       nextflow_max_jobs:Number(cfg.nextflow_max_jobs)||1}:{}),
     ...("custom_enabled" in cfg?{custom_enabled:!!cfg.custom_enabled,custom_output_dir:cfg.custom_output_dir||""}:{}),
     ...("axon_enabled" in cfg?{axon_enabled:!!cfg.axon_enabled,axon_output_dir:cfg.axon_output_dir||""}:{}),
+    ...("sorting_enabled" in cfg?{sorting_enabled:!!cfg.sorting_enabled,sorting_output_dir:cfg.sorting_output_dir||"",
+      kilosort_dup_fix_ms:Number(cfg.kilosort_dup_fix_ms)||0}:{}),
   });
   const run_=async(fn,ok,m)=>{setBusy(true);try{await fn();if(ok)toast(ok,m);refresh(true);}
     catch(e){toast("That didn’t work",e.message,"error");}finally{setBusy(false);}};
@@ -2574,6 +2753,7 @@ function App({user,onSignOut}){
   const TABS=[["dashboard","Dashboard"],["progress","Progress",folders.length],["add","Add recordings"],
     ...(cfg.custom_enabled?[["pipelines","Pipelines"]]:[]),
     ["reports","Reports",Object.keys(reports).length],["old","Master Sheet"],
+    ...(cfg.sorting_enabled?[["sorting","Spike sorting"]]:[]),
     ...(cfg.axon_enabled?[["axons","Axonal tracking"]]:[]),["settings","Settings"]];
   return (<FirstLookCtx.Provider value={firstLook}>
     <div className="wrap">
@@ -2635,6 +2815,8 @@ function App({user,onSignOut}){
       {!runId&&tab==="reports"&&<AiReport cfg={cfg} reports={reports} toast={toast}/>}
       {!runId&&tab==="old"&&<OldProjects user={user} toast={toast} goSettings={()=>setTab("settings")} reports={reports}
                                               host={status?.host}/>}
+      {!runId&&tab==="sorting"&&<Sorting user={user} cfg={cfg} toast={toast} ask={ask} goAdd={()=>pickTab("add","sorters")}
+                                         goProgress={()=>pickTab("progress")}/>}
       {!runId&&tab==="axons"&&<Axons user={user} cfg={cfg} toast={toast} ask={ask} goAdd={()=>pickTab("add","axon")}
                                      goProgress={()=>pickTab("progress")}/>}
       {!runId&&tab==="settings"&&<Settings cfg={cfg} setCfg={setCfg} schema={schema} shared={active>0||inLine} onSave={save} busy={busy} toast={toast}

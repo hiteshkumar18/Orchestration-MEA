@@ -273,7 +273,7 @@ def parse_log_file(path: Optional[str], job: str, finished: bool) -> Optional[di
     if hit and hit[0] == sig:
         return hit[1]
     text = Path(path).read_text(errors="ignore")
-    if job in ("nextflow", "custom", "axon"):
+    if job in ("nextflow", "custom", "axon", "kilosort", "lupin"):
         res = {}
     else:
         res = parse_job_log(text, finished) if job == "network" else parse_activity_log(text)
@@ -347,6 +347,12 @@ def outputs(output_dir: Optional[str], folder: str, job: str, log: Optional[str]
         # One folder per well, done.json in each finished one.
         n, b = _tree(Path(output_dir), "done.json")
         items.append({"label": "Axonal tracking results", "path": str(output_dir), "count": n,
+                      "unit": "wells", "bytes": b})
+        reports = []
+    elif job in ("kilosort", "lupin"):
+        # Laid out as MEA-Analysis does, done.json in each finished well.
+        n, b = _tree(Path(output_dir), "done.json")
+        items.append({"label": "Spike sorting results", "path": str(output_dir), "count": n,
                       "unit": "wells", "bytes": b})
         reports = []
     elif job == "custom":

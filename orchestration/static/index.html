@@ -586,6 +586,21 @@ details.adv[open]>summary .chev{transform:rotate(90deg)}
 .pipeline-choice label{font-weight:600}
 .pipeline-choice .sel{max-width:100%}
 .pipeline-choice [role=status]{overflow-wrap:anywhere;color:var(--warn)}
+.sortpick{flex:1 1 100%;display:flex;gap:10px;align-items:stretch;flex-wrap:wrap;padding-top:14px;margin-top:2px;border-top:1px solid var(--rule)}
+.sortpick-l{align-self:center;font-weight:600;margin-right:4px}
+.pipeline-choice .sortopt{flex:1 1 180px;flex-wrap:nowrap;align-items:flex-start;gap:10px;padding:10px 14px;font-weight:400;cursor:pointer;
+  border:1px solid var(--rule-2);border-radius:var(--r-ctl);background:var(--panel)}
+.sortopt:hover{border-color:var(--muted)}
+.pipeline-choice .sortopt.on{border-color:var(--cool);background:var(--cool-soft)}
+.sortopt:focus-within{outline:2px solid var(--focus);outline-offset:2px}
+.sortopt input{margin-top:4px;accent-color:var(--cool)}
+.sortopt b{display:block;font-weight:600}.sortopt small{display:block;font-size:13px;color:var(--muted)}
+.sortpick [role=status]{flex-basis:100%}
+.cmp td:first-child{color:var(--ink-2);width:34%}.cmp .big{font-size:22px;letter-spacing:-.02em}
+.cmp .cmp-h td{font-size:13px;font-weight:600;color:var(--muted);padding-top:16px}
+.cmpgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:18px;align-items:start}
+.cmpfig{position:static}.cmpfig figcaption{margin:0 0 10px;color:var(--ink-2)}
+.cmpfiles{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .runcard{overflow-wrap:anywhere;min-width:0}
 .runcards{grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr))}
 .runcard .hint-s{font-size:13px}
