@@ -21,8 +21,9 @@ import spikeinterface.sorters as ss
 
 def settings(rate: float) -> dict:
     """Lupin as it was tested on the lab's recordings: its defaults, without
-    motion correction (a culture does not drift), the same result every run,
-    and the upper filter limit below half of MaxTwo's 10 kHz."""
+    motion correction (a culture does not drift), with fixed random choices
+    (two runs still differ by about 1% of the units) and with the upper filter
+    limit below half of MaxTwo's 10 kHz."""
     return {"apply_motion_correction": False, "seed": 42, "cache_preprocessing_mode": "folder",
             "freq_max": min(4500.0, 0.45 * rate)}
 

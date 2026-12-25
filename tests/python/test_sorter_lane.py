@@ -35,14 +35,15 @@ if not a[0].endswith("sort_well.py"):
 spec, recording, out = json.loads(pathlib.Path(a[1]).read_text()), pathlib.Path(a[3]), pathlib.Path(a[4])
 sorter, well = spec["sorter"], spec["well"]
 with open(os.environ["FAKE_SORT_CALLS"], "a") as fh:
-    fh.write(json.dumps([sorter, well, spec["rec"], spec["args"], spec["dup_fix_ms"],
+    fh.write(json.dumps([sorter, well, spec["rec"], spec["args"], spec["dup_fix_ms"] or spec["repeat_share"],
                          os.environ.get("CUDA_VISIBLE_DEVICES"), recording.is_file()]) + "\\n")
 parts = recording.parts[-6:-1]                      # project, date, chip, assay, run
 folder = out.joinpath(*parts) / well
 folder.mkdir(parents=True)
 print("MEA-BENCH step 1 of 4 · Cleaning the recording", flush=True)
 print("MEA-BENCH step 2 of 4 · Finding neurons with", sorter, flush=True)
-if os.environ.get("FAKE_SORT_FAIL") == sorter + well:
+host = os.popen("hostname").read().strip()
+if os.environ.get("FAKE_SORT_FAIL") == sorter + well and host in os.environ.get("FAKE_SORT_FAIL_ON", host):
     print(os.environ.get("FAKE_SORT_SAYS", "ValueError: broken"))
     sys.exit(int(os.environ.get("FAKE_SORT_RC", "1")))
 if os.environ.get("FAKE_SORT_SILENT") == sorter + well:
@@ -57,7 +58,7 @@ np.savez(folder / "spikes.npz", sampling_frequency=10000.0, unit_ids=np.arange(n
 (folder / "raster_burst_plot_60s.png").write_text("picture")
 (folder / "summary.json").write_text(json.dumps({{
     "sorter": sorter, "label": sorter.title(), "found": n + 2, "kept": n, "turned_away": {{"Low Amp": 2}},
-    "dup_fix_ms": spec["dup_fix_ms"]}}))
+    "dup_fix_ms": spec["dup_fix_ms"], "repeat_share": spec["repeat_share"]}}))
 """
 
 
@@ -191,7 +192,7 @@ class SorterBench(Base):
         for sorter, rc, says, why in (
                 ("lupin", "1", "ValueError: broken", "finding the neurons failed"),
                 ("lupin", "74", "", "the Lupin software was not found"),
-                ("kilosort", "1", "torch.OutOfMemoryError: CUDA out of memory.", "graphics card ran out of memory"),
+                ("kilosort", "1", "torch.OutOfMemoryError: CUDA out of memory.", "graphics card ran out of memory on every computer"),
                 ("kilosort", "75", "", "graphics card stayed busy")):
             with mock.patch.dict(os.environ, {"FAKE_SORT_FAIL": sorter + "well001", "FAKE_SORT_RC": rc,
                                               "FAKE_SORT_SAYS": says}):
@@ -207,18 +208,30 @@ class SorterBench(Base):
                                                   for j in (JOB_KILOSORT, JOB_LUPIN)), 60))
         self.assertEqual(sorted(c[:2] for c in self.ran()), [["kilosort", "well001"], ["lupin", "well001"]])
 
+    def test_a_well_too_big_for_one_graphics_card_goes_to_another_computer(self):
+        d = self.project("B6J", ["260901"]) / "260901"
+        w = self.make()
+        with mock.patch.dict(os.environ, {"FAKE_SORT_FAIL": "kilosortwell001", "FAKE_SORT_FAIL_ON": "node-b",
+                                          "FAKE_SORT_SAYS": "torch.OutOfMemoryError: CUDA out of memory."}):
+            w.queue_folders([str(d)], lane="kilosort")
+            self.assertEqual(self.ended(w, d, JOB_KILOSORT)["status"], "done", self.st(w, d, JOB_KILOSORT))
+        u = self.st(w, d, JOB_KILOSORT)["nf_units"][self.W1]
+        self.assertEqual((u["too_small"], u["node"], u["error"]), (["node-b"], "node-a", None))
+        self.assertEqual(sorted(c[1] for c in self.ran()), ["well000", "well001", "well001"])
+
     def test_the_double_count_setting_is_kilosorts_and_sorts_again(self):
         d = self.project("B6J", ["260901"], wells=("well000",)) / "260901"
         w = self.make()
         w.queue_folders([str(d)], lane="sorters")
         self.assertEqual((self.ended(w, d)["status"], self.ended(w, d, JOB_KILOSORT)["status"]), ("done", "done"))
-        self.assertEqual({c[4] for c in self.ran()}, {None}, "off by default")
+        self.assertEqual({(c[0], c[4]) for c in self.ran()}, {("kilosort", None), ("lupin", 0.5)}, "Kilosort's is off by default")
         self.calls.write_text("")
         fixed = self.make(kilosort_dup_fix_ms=0.3)
         fixed.queue_folders([str(d)], lane="sorters", rerun=True)
         self.assertTrue(self.wait_for(lambda: len(self.ran()) == 1, 60))
         self.assertEqual((self.ended(fixed, d)["status"], self.ended(fixed, d, JOB_KILOSORT)["status"]), ("done", "done"))
         self.assertEqual([(c[0], c[4]) for c in self.ran()], [("kilosort", 0.3)])
+        self.assertTrue(self.cfg(lupin_repeat_share=1).sorting_problems())
 
     def test_switched_off_or_unsafe_it_never_starts(self):
         d = self.project("B6J", ["260901"]) / "260901"
@@ -254,10 +267,35 @@ class PartsTest(unittest.TestCase):
         keep = sort_well.keep_apart(np.array([0, 2, 3, 5, 100, 101]), 3)
         self.assertEqual(keep.tolist(), [True, False, True, False, True, False])
 
+    def test_a_unit_that_repeats_its_neighbour_is_turned_away(self):
+        rng = np.random.default_rng(1)
+        spikes = lambda n: np.unique(rng.integers(0, 3_000_000, n))      # 5 minutes at 10 kHz
+        strong, other = spikes(4000), spikes(900)
+        ghost = np.sort(np.concatenate([strong[::10] + 2, spikes(100)]))  # 4 of 5 spikes are the strong one's
+        at = [(0, 0), (5, 0), (10, 0), (300, 0)]
+        found = sort_well.repeats([ghost, strong, other, strong[::7]], at, 10_000, 0.5)
+        self.assertEqual(found, {0: 1}, "not the neuron beside it, nor the same spikes far away")
+        self.assertEqual(sort_well.repeats([ghost, strong], at[:2], 10_000, 0.9), {})
+
+    def test_neurons_that_burst_together_are_not_repeats(self):
+        rng = np.random.default_rng(2)
+        bursts = np.arange(0, 3_000_000, 20_000)
+        train = lambda: np.unique((bursts[:, None] + rng.integers(0, 600, (len(bursts), 40))).ravel())
+        a, b = train(), train()
+        near = (np.searchsorted(b, a + 5, "right") - np.searchsorted(b, a - 5)).mean()
+        self.assertGreater(near, 0.5, "many of their spikes are close by chance")
+        self.assertEqual(sort_well.repeats([a, b], [(0, 0), (0, 0)], 10_000, 0.5), {})
+
     def test_every_broken_rule_is_counted(self):
-        table = {"reasons": ["Low FR; Low Amp", "Low Amp", "Duplicate of unit 7"]}
-        self.assertEqual(sort_well.reasons(table), {"Low FR": 1, "Low Amp": 2, "Duplicate": 1})
+        table = {"reasons": ["Low FR; Low Amp", "Low Amp", "Duplicate of unit 7", "Repeat of unit 3"]}
+        self.assertEqual(sort_well.reasons(table), {"Low FR": 1, "Low Amp": 2, "Duplicate": 1, "Repeat": 1})
         self.assertEqual(sort_well.reasons({}), {})
+        # A silent well, and one with 2 spikes: nothing to sort. Anything else is a failure.
+        self.assertTrue(sort_well.too_few_spikes("ValueError: No spikes detected, cannot continue sorting."))
+        self.assertTrue(sort_well.too_few_spikes(
+            "in extract_wPCA_wTEMP\n ValueError: n_samples=2 should be >= n_clusters=6."))
+        self.assertFalse(sort_well.too_few_spikes("in run\n ValueError: n_samples=2 should be >= n_clusters=6."))
+        self.assertFalse(sort_well.too_few_spikes("torch.OutOfMemoryError: CUDA out of memory"))
 
     def test_missing_numbers_stay_missing(self):
         self.assertEqual([sort_well.number(x) for x in (1.234567, None, float("nan"), "x")], [1.23457, None, None, None])

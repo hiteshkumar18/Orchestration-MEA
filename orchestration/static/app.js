@@ -5364,7 +5364,8 @@ const TURNED = {
   "High Contam": "Mixed with another neuron",
   "Low FR": "Too few spikes",
   "Low Amp": "Signal too small",
-  "Duplicate": "The same neuron twice"
+  "Duplicate": "The same neuron twice",
+  "Repeat": "Repeats a neuron next to it"
 };
 const sortedBy = (w, s) => {
   const r = w.sorters[s]?.result;
@@ -5509,7 +5510,7 @@ function Sorting({
     })
   }, bad)), React.createElement("div", {
     className: "note"
-  }, React.createElement("b", null, "Neurons kept"), " passed the lab\u2019s quality check. The check is the same for both sorters. Dates here were sorted because someone chose a sorter; the usual results are not changed."), d.dates.length === 0 ? React.createElement("div", {
+  }, React.createElement("b", null, "Neurons kept"), " passed the lab\u2019s quality check. The check is the same for both sorters, with one more rule for Lupin: a unit that only repeats a neuron next to it is turned away. Dates here were sorted because someone chose a sorter; the usual results are not changed."), d.dates.length === 0 ? React.createElement("div", {
     className: "ledger"
   }, React.createElement("div", {
     className: "empty"
@@ -5690,7 +5691,7 @@ function SortedWell({
     })
   }, res(s).skipped, "."))), r.same != null && React.createElement("div", {
     className: "note"
-  }, React.createElement("b", null, count(r.same), " of the kept neurons ", r.same === 1 ? "is" : "are", " the same in both."), " The others were kept by one sorter only. A higher number is not always better: open the pictures and the signals to judge."), React.createElement("div", {
+  }, React.createElement("b", null, count(r.same), " of the kept neurons ", r.same === 1 ? "is" : "are", " the same in both."), " The others were kept by one sorter only, or the two divided their spikes differently. A higher number is not always better: open the pictures and the signals to judge."), React.createElement("div", {
     className: "tw",
     style: {
       marginBottom: 20

@@ -296,6 +296,11 @@ class JobConfig:
     # turns good neurons away. Spikes of one neuron closer than this many
     # milliseconds are counted once (0.3 in the 2026-12 tests); 0 is off.
     kilosort_dup_fix_ms: float = 0.0
+    # Lupin tends to list a strong neuron again as a small extra unit (15% of
+    # the units it kept in the 2026-12 runs, Kilosort 2.5%). The quality check
+    # turns a Lupin unit away when more than this part of its spikes are a
+    # neighbour's; 0 is off.
+    lupin_repeat_share: float = 0.5
 
     # Pause after a job releases its slot, before the next queued job starts.
     # CUDA memory is not always returned the instant a process exits, so a
@@ -762,6 +767,8 @@ class JobConfig:
             errs.append("The cluster allows a job at most 24 hours.")
         if not 0 <= self.kilosort_dup_fix_ms <= 1:
             errs.append("Kilosort’s double-count limit must be between 0 and 1 ms.")
+        if not 0 <= self.lupin_repeat_share < 1:
+            errs.append("Lupin’s repeat limit must be at least 0 and below 1.")
         return errs
 
     def unsafe_nextflow_output(self, path: Path) -> bool:
@@ -4118,15 +4125,17 @@ class Watcher:
                 done = (custom_lane.complete_unit(base / recipe["folder"] / unit, unit) if job == JOB_CUSTOM
                         else axon_lane.complete_unit(base / unit, unit) if job == JOB_AXON
                         else sorter_lane.complete_well(base / sorter_lane.well_folder(str(rel), well), unit,
-                                                       self._dup_fix(job)) if job in SORTERS
+                                                       *self._double_counts(job)) if job in SORTERS
                         else nextflow_lane.complete_bundle(base / "bundles" / f"{unit}.exported", unit))
                 units[unit] = {"rel": str(rel), "well": well, "status": "done" if done else "waiting",
                                **({"rec": recs[well]} if recs else {})}
         return units
 
-    def _dup_fix(self, job: str) -> float:
-        """The double-count limit this sorter runs with (Kilosort only), in ms."""
-        return self.cfg.kilosort_dup_fix_ms if job == JOB_KILOSORT else 0.0
+    def _double_counts(self, job: str) -> tuple[float, float]:
+        """The double-count limits this sorter runs with: Kilosort's for spikes
+        (ms), Lupin's for units (part of the spikes)."""
+        return ((self.cfg.kilosort_dup_fix_ms, 0.0) if job == JOB_KILOSORT
+                else (0.0, self.cfg.lupin_repeat_share))
 
     def _wells_at_once(self, job: str) -> int:
         """How many of a date's wells may be on the cluster together."""
@@ -4173,11 +4182,12 @@ class Watcher:
                     cpus=cpus, need_mib=int(cfg.axon_gpu_free_gb * 1024))
             elif job in SORTERS:
                 gpu = job == JOB_KILOSORT
+                dup_fix_ms, repeat_share = self._double_counts(job)
                 sorter_lane.write_lane_files(
                     out, sorter=job, well=u["well"], rec=u.get("rec") or "rec0000",
                     args=sorter_lane.mea_args(cfg.driver_options), cpus=cpus, lupin_root=cfg.lupin_root,
                     need_mib=int(cfg.sorting_gpu_free_gb * 1024), wait_s=int(cfg.sorting_gpu_wait_minutes * 60),
-                    dup_fix_ms=self._dup_fix(job))
+                    dup_fix_ms=dup_fix_ms, repeat_share=repeat_share)
                 script = sorter_lane.job_script(
                     token=token, project=project, date=run_dir.name, unit=unit, sorter=job, well=u["well"],
                     nodes=[n for n in cfg.slurm_nodes if n["node"] == node],
@@ -4316,9 +4326,13 @@ class Watcher:
                     node = None
                     if self._well_nodes(job, recipe):
                         taken = {a.get("sent_to") for a in active.values()}
-                        node = next((c for c in self._well_nodes(job, recipe) if c not in taken), None)
-                        if node is None:
+                        free = [c for c in self._well_nodes(job, recipe) if c not in taken]
+                        if not free:
                             break
+                        big_enough = set(self._well_nodes(job, recipe)) - set(u.get("too_small", ()))
+                        node = next((c for c in free if c in big_enough or not big_enough), None)
+                        if node is None:
+                            continue        # its turn comes when a computer it has not tried is free
                     try:
                         u.update(self._submit_nextflow_well(run_dir, n, u, node, job, recipe), status="queued")
                     except slurm_backend.SlurmError as exc:
@@ -4484,6 +4498,15 @@ class Watcher:
             error = f"{JOB_LABELS[job]} did not return a complete result for {unit}. Check the files in {out}."
         else:
             self._remove_cluster_out(out)
+            if job == JOB_KILOSORT and rc == sorter_lane.EXIT_GPU_MEMORY:
+                # A busy well can need more than a small card has: try the
+                # date's other computers before giving up on it.
+                u["too_small"] = sorted({*u.get("too_small", ()), u.get("sent_to") or node})
+                if set(self._well_nodes(job, recipe)) - set(u["too_small"]):
+                    u.update(status="waiting", error=None, returncode=rc, node=None, started_at=None, step=None)
+                    say(f"{unit}: the graphics card on {node} ran out of memory; waiting for another computer")
+                    return
+                error = f"{sorter_lane.EXIT_SAY[rc]} on every computer ({', '.join(u['too_small'])}; log: {reports})"
         u.update(status="failed" if error else "done", error=error, completed_at=_now(),
                  returncode=rc, node=node)
         say(f"{unit}: {'failed — ' + error if error else 'done'}")

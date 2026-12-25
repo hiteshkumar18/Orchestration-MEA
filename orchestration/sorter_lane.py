@@ -82,12 +82,13 @@ def well_folder(rel: str, well: str | None) -> str:
     return str(PurePosixPath(rel).parent / (well or "well000"))
 
 
-def complete_well(folder: Path, unit: str, dup_fix_ms: float) -> bool:
-    """Whether a well has its whole result, made with this double-count limit."""
+def complete_well(folder: Path, unit: str, dup_fix_ms: float, repeat_share: float = 0) -> bool:
+    """Whether a well has its whole result, made with these double-count limits."""
     if not complete_unit(folder, unit):
         return False
     result = well_result(folder)
-    return result is not None and ("skipped" in result or (result.get("dup_fix_ms") or 0) == (dup_fix_ms or 0))
+    return result is not None and ("skipped" in result or all(
+        (result.get(k) or 0) == (v or 0) for k, v in (("dup_fix_ms", dup_fix_ms), ("repeat_share", repeat_share))))
 
 
 def well_result(folder: Path) -> dict | None:
@@ -135,7 +136,8 @@ def same_neurons(a: Path, b: Path) -> int | None:
 
 
 def write_lane_files(out: Path, *, sorter: str, well: str | None, rec: str, args: list[str], cpus: int,
-                     lupin_root: str, need_mib: int, wait_s: int, dup_fix_ms: float = 0) -> None:
+                     lupin_root: str, need_mib: int, wait_s: int, dup_fix_ms: float = 0,
+                     repeat_share: float = 0) -> None:
     """The job's scripts and choices in its shared folder; the job copies .lane/ to scratch."""
     if sorter not in LABEL:
         raise ValueError(f"unknown spike sorter {sorter!r}")
@@ -148,7 +150,7 @@ def write_lane_files(out: Path, *, sorter: str, well: str | None, rec: str, args
     (lane / "spec.json").write_text(json.dumps(
         {"sorter": sorter, "well": well or "well000", "rec": rec, "args": args, "cpus": int(cpus),
          "lupin_root": lupin_root, "need_mib": int(need_mib), "wait_s": int(wait_s),
-         "dup_fix_ms": dup_fix_ms or None}, indent=1))
+         "dup_fix_ms": dup_fix_ms or None, "repeat_share": repeat_share or None}, indent=1))
 
 
 def job_script(*, token: str, project: str, date: str, unit: str, sorter: str, well: str | None, nodes: list[dict],

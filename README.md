@@ -289,6 +289,10 @@ only for dates someone picks. It has its own card on the Dashboard and its own
 tab, and runs on all three cluster computers. See
 [Axonal tracking](docs/AXONAL-TRACKING.md).
 
+**A choice of spike sorter** (when enabled): dates added by hand can be sorted
+with Kilosort, with Lupin, or with both to compare them side by side. Results go
+to their own folders, one per sorter. See [Spike sorting](docs/SPIKE-SORTING.md).
+
 The dashboard also shows what is running with
 progress and a time-left estimate, what needs attention (failed runs, runs that
 have gone quiet, machine problems), machine health (CPU, memory, GPU, disks,

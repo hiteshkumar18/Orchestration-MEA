@@ -2058,7 +2058,7 @@ function AxonResults({d,unit,pick,onBack}){
 
 /* ── Spike sorting tab: what each sorter made of a date ────────────────── */
 const TURNED={"Low Presence":"Silent for part of the recording","High Contam":"Mixed with another neuron","Low FR":"Too few spikes",
-  "Low Amp":"Signal too small","Duplicate":"The same neuron twice"};
+  "Low Amp":"Signal too small","Duplicate":"The same neuron twice","Repeat":"Repeats a neuron next to it"};
 const sortedBy=(w,s)=>{const r=w.sorters[s]?.result;return r&&!r.skipped?r:null;};
 const sum=(ws,s,k)=>{const r=ws.map(w=>w.sorters[s]?.result).filter(Boolean);return r.length?r.reduce((a,b)=>a+(b[k]||0),0):null;};
 const keptOf=(kept,found)=>found==null?"–":<><b>{count(kept)}</b> <span className="hint-s">of {count(found)}</span></>;
@@ -2102,7 +2102,7 @@ function Sorting({user,cfg,toast,ask,goAdd,goProgress}){
     </div>
     {d.error&&<div style={{marginBottom:18}}><Callout kind="red" icon={<Alert s={17}/>}>{d.error}</Callout></div>}
     {bad&&<div style={{marginBottom:18}}><Callout kind="amber" icon={<Alert s={17}/>}>{bad}</Callout></div>}
-    <div className="note"><b>Neurons kept</b> passed the lab’s quality check. The check is the same for both sorters. Dates here were sorted
+    <div className="note"><b>Neurons kept</b> passed the lab’s quality check. The check is the same for both sorters, with one more rule for Lupin: a unit that only repeats a neuron next to it is turned away. Dates here were sorted
       because someone chose a sorter; the usual results are not changed.</div>
 
     {d.dates.length===0?<div className="ledger"><div className="empty"><div className="empty-t">No date has been sorted yet</div>
@@ -2171,7 +2171,7 @@ function SortedWell({d,unit,pick,onBack}){
     {!r?<div className="skel" style={{height:240}}/>:r.error?<Callout kind="red" icon={<Alert s={17}/>}>{r.error}</Callout>:<>
       {both.filter(s=>res(s)?.skipped).map(s=><div key={s} style={{marginBottom:12}}><Callout kind="blue" icon={<Info s={17}/>}>{res(s).skipped}.</Callout></div>)}
       {r.same!=null&&<div className="note"><b>{count(r.same)} of the kept neurons {r.same===1?"is":"are"} the same in both.</b> The
-        others were kept by one sorter only. A higher number is not always better: open the pictures and the signals to judge.</div>}
+        others were kept by one sorter only, or the two divided their spikes differently. A higher number is not always better: open the pictures and the signals to judge.</div>}
       <div className="tw" style={{marginBottom:20}}><table className="tbl cmp"><thead><tr><th/>{both.map(s=><th key={s}>{SORTER[s]}</th>)}</tr></thead><tbody>
         {ROWS.map(([l,f])=><tr key={l}><td>{l}</td>{both.map(s=><td key={s}>{val(s,f)}</td>)}</tr>)}
         {rules.length>0&&<tr className="cmp-h"><td colSpan={both.length+1}>Turned away by the quality check (one can fail more than one rule)</td></tr>}

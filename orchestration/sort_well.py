@@ -10,6 +10,8 @@ MEA-Analysis's, untouched; only the step that finds the neurons is chosen here:
             enough free memory. With "dup_fix_ms" set, a neuron's second count
             of the same spike is removed (Kilosort sometimes lists one twice).
   lupin:    Lupin (lupin_sort.py) in its own software folder, on the processor.
+            It tends to list a strong neuron a second time as a small extra
+            unit; with "repeat_share" set, the quality check turns those away.
 
 Adds two files to the well's results: summary.json (what the comparison page
 shows) and spikes.npz (the kept units' spike times). A well in which no neuron
@@ -46,13 +48,53 @@ def keep_apart(samples, gap: int):
     return keep
 
 
+def repeats(trains, places, rate: float, share: float, near_um: float = 60.0) -> dict:
+    """Which units list a neighbour's spikes again: {unit: the unit it repeats},
+    both as places in `trains` (sorted spike samples). A unit is a repeat when
+    more than `share` of its spikes are within 0.5 ms of those of a unit with
+    more spikes at most `near_um` away, beyond what chance gives: neurons that
+    burst together are often close in time, so what is found 5 to 20 ms away
+    is taken off."""
+    import numpy as np
+    places = np.asarray(places, dtype=float)[:, :2]
+    ms, found = rate / 1000, []
+
+    def within(a, b, lo, hi):
+        """How many of b's spikes are lo to hi samples after one of a's."""
+        return int((np.searchsorted(b, a + hi, "right") - np.searchsorted(b, a + lo, "left")).sum())
+
+    for i in range(len(trains)):
+        for j in i + 1 + np.flatnonzero(np.hypot(*(places[i + 1:] - places[i]).T) <= near_um):
+            small, big = (i, j) if len(trains[i]) < len(trains[j]) else (j, i)
+            a, b = trains[small], trains[big]
+            close, lo, hi = int(0.5 * ms), int(5 * ms), int(20 * ms)
+            if not len(a) or within(a, b, -close, close) <= share * len(a):
+                continue
+            around = (within(a, b, -hi, -lo) + within(a, b, lo, hi)) / (2 * (hi - lo + 1)) * (2 * close + 1)
+            part = (within(a, b, -close, close) - around) / len(a)
+            if part > share:
+                found.append((part, int(small), int(big)))
+    out: dict = {}
+    for _, small, big in sorted(found, reverse=True):
+        if small not in out and big not in out:         # a unit already turned away takes no other with it
+            out[small] = big
+    return out
+
+
+def too_few_spikes(error: str) -> bool:
+    """Whether Kilosort stopped because the well is (nearly) silent: no spikes
+    at all, or too few to learn a spike's shape from."""
+    return "No spikes detected" in error or (
+        "extract_wPCA_wTEMP" in error and ("should be >= n_clusters" in error or "Found array with" in error))
+
+
 def reasons(table) -> dict:
     """How many units each quality rule turned away ({rule: units}); a unit
     that broke two rules counts for both."""
     out: dict = {}
     for text in (table["reasons"] if "reasons" in table else []):
         for reason in str(text).split("; "):
-            reason = "Duplicate" if reason.startswith("Duplicate") else reason
+            reason = next((r for r in ("Duplicate", "Repeat") if reason.startswith(r)), reason)
             out[reason] = out.get(reason, 0) + 1
     return out
 
@@ -144,8 +186,7 @@ def make_pipeline(base, si, stages, spec: dict, work: Path):
                 try:
                     super().run_sorting(*a, **k)
                 except Exception as e:
-                    # Kilosort's own words for a silent well.
-                    if "No spikes detected" in str(e):
+                    if too_few_spikes(str(e)):
                         self._bench_nothing(start)
                     raise
                 import importlib.metadata
@@ -187,6 +228,25 @@ def make_pipeline(base, si, stages, spec: dict, work: Path):
             self.cleanup()
             sys.exit(NOTHING_FOUND)
 
+        def _remove_duplicate_units(self, metrics, *a, **k):
+            """MEA-Analysis's own duplicate check, then the one for repeats."""
+            metrics, log = super()._remove_duplicate_units(metrics, *a, **k)
+            if not spec.get("repeat_share") or len(metrics) < 2:
+                return metrics, log
+            names = {str(u): i for i, u in enumerate(self.analyzer.unit_ids)}
+            at = [names[str(u)] for u in metrics.index]
+            places = self.analyzer.get_extension("unit_locations").get_data()[at]
+            trains = [np.sort(self.analyzer.sorting.get_unit_spike_train(self.analyzer.unit_ids[i], segment_index=0))
+                      for i in at]
+            units = list(metrics.index)
+            again = {units[a]: units[b] for a, b in repeats(
+                trains, places, self.recording.get_sampling_frequency(), float(spec["repeat_share"])).items()}
+            if again:
+                log = pd.concat([log, pd.DataFrame([{"unit_id": u, "reasons": f"Repeat of unit {of}"}
+                                                    for u, of in again.items()])], ignore_index=True)
+            print(f"MEA-BENCH {len(again)} of {len(units)} units repeat a neighbour's spikes and are turned away", flush=True)
+            return metrics.drop(index=list(again)), log
+
         def run_analyzer(self, *a, **k):
             step(3, "Measuring each neuron")
             return super().run_analyzer(*a, **k)
@@ -222,6 +282,7 @@ def make_pipeline(base, si, stages, spec: dict, work: Path):
                        "firing_rate_hz": median("firing_rate"), "amplitude_uv": median("amplitude_median"),
                        "contamination": median("rp_contamination"), "bursts": bursts(out),
                        "dup_fix_ms": spec.get("dup_fix_ms") if sorter == "kilosort" else None,
+                       "repeat_share": spec.get("repeat_share"),
                        "limits": spec.get("limits") or None}
             (out / "summary.json").write_text(json.dumps(summary, indent=1))
             print(f"MEA-BENCH {LABEL[sorter]}: {len(unit_ids)} units found, {len(kept)} kept", flush=True)
