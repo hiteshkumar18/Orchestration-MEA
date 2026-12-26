@@ -1053,7 +1053,7 @@ function Line({
     s: 14
   }), " Wells"), (net?.log || scan?.log || well?.log) && React.createElement("button", {
     className: "btn sm",
-    onClick: () => onLog(f)
+    onClick: () => onLog(f, so.length ? well : null)
   }, React.createElement(Lines, {
     s: 14
   }), " Log"), (net?.run_id || scan?.run_id || well?.run_id) && React.createElement("button", {
@@ -1213,7 +1213,7 @@ function Computers({
         className: "hint-s"
       }, s.complete, " of ", s.wells, " wells finished so far"), j.log && React.createElement("button", {
         className: "btn ghost sm",
-        onClick: () => onLog(f)
+        onClick: () => onLog(f, j)
       }, React.createElement(Lines, {
         s: 13
       }), " Log"));
@@ -5448,10 +5448,10 @@ function Sorting({
     if (!(await ask({
       title: `Remove ${label(x)}?`,
       ok: "Remove",
-      body: "It is taken off this list and will not be sorted. Nothing is deleted. You can add it again under Add recordings."
+      body: runs(x).some(([, r]) => r.status === "done") ? "The sorter that has not finished is taken off this date. The finished one stays here with its results. Nothing is deleted." : "It is taken off this list and will not be sorted. Nothing is deleted. You can add it again under Add recordings."
     }))) return;
     act(async () => {
-      for (const [, r] of runs(x)) await api("/api/sorting/remove", {
+      for (const [, r] of runs(x)) if (r.status !== "done") await api("/api/sorting/remove", {
         method: "POST",
         body: JSON.stringify({
           path: r.path
@@ -6962,8 +6962,8 @@ function App({
     const settled = folderState(f.jobs) === "done" && wells[f.folder] && !wells[f.folder].error;
     if (o && !settled) fetchWells(f.folder, f.jobs.find(j => j.job === "network")?.log);
   };
-  const onLog = f => {
-    const j = f.jobs.find(x => x.job === "network" && x.log) || f.jobs.find(x => x.log);
+  const onLog = (f, own) => {
+    const j = own?.log && own || f.jobs.find(x => x.job === "network" && x.log) || f.jobs.find(x => x.log);
     if (!j) return;
     const dt = prettyDate(f.date);
     const l = {

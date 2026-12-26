@@ -1928,18 +1928,32 @@ def api_queue(payload: QueuePayload, request: Request):
 # --------------------------------------------------------------------------- #
 # Routes — axonal tracking (axon_lane.py)
 # --------------------------------------------------------------------------- #
-_well_results: dict[str, tuple[int, Optional[dict]]] = {}     # well folder -> (done.json's mtime, its numbers)
+_well_results: dict[str, tuple[tuple, dict]] = {}     # well folder -> (when its files were written, its numbers)
+
+
+def _written(folder: Path, *names: str) -> tuple:
+    """When each file was written, 0 for one that is not there (yet)."""
+    def at(f: Path) -> int:
+        try:
+            return f.stat().st_mtime_ns
+        except OSError:
+            return 0
+    return tuple(at(folder / n) for n in names)
 
 
 def _well_result(lane, folder: Path) -> Optional[dict]:
-    """The lane's well_result, read again only when the well was analysed again."""
-    try:
-        when = (folder / "done.json").stat().st_mtime_ns
-    except OSError:
+    """The lane's well_result, read again only when the well was analysed again.
+    A well's files arrive one by one: what is not there yet is looked for again
+    the next time."""
+    when = _written(folder, "done.json", "summary.json", "skipped.json")
+    if not when[0]:
         return None
     hit = _well_results.get(str(folder))
     if hit is None or hit[0] != when:
-        hit = _well_results[str(folder)] = (when, lane.well_result(folder))
+        result = lane.well_result(folder)
+        if result is None:
+            return None
+        hit = _well_results[str(folder)] = (when, result)
     return hit[1]
 
 
@@ -2045,7 +2059,7 @@ def api_axons_file(project: str, date: str, unit: str, rel: str):
 # --------------------------------------------------------------------------- #
 # Routes — spike sorting with a chosen sorter (sorter_lane.py)
 # --------------------------------------------------------------------------- #
-_same_neurons: dict[tuple, Optional[int]] = {}      # both wells' folders and done.json times -> neurons in common
+_same_neurons: dict[tuple, Optional[int]] = {}      # both wells' folders and file times -> neurons in common
 
 
 @app.get("/api/sorting")
@@ -2126,10 +2140,12 @@ def api_sorting_results(project: str, date: str, unit: str):
     same = None
     if len(found) == len(SORTERS):
         a, b = (found[s] for s in SORTERS)
-        key = tuple((str(f), (f / "done.json").stat().st_mtime_ns) for f in (a, b))
-        if key not in _same_neurons:
-            _same_neurons[key] = sorter_lane.same_neurons(a, b)
-        same = _same_neurons[key]
+        key = tuple((str(f), *_written(f, "done.json", "spikes.npz")) for f in (a, b))
+        same = _same_neurons.get(key)
+        if same is None:
+            same = sorter_lane.same_neurons(a, b)
+            if same is not None:
+                _same_neurons[key] = same
     return {"same": same, "sorters": {s: {
         "result": _well_result(sorter_lane, f), "folder": str(f),
         "pictures": {k: name for k, name in SORTED_PICTURES.items() if (f / name).is_file()},

@@ -263,8 +263,9 @@ if [ $rc = 0 ] || [ $rc = 10 ]; then
   MADE="$W/res/$P/$D/$WELLDIR"
   [ -f "$MADE/summary.json" ] || [ -f "$MADE/skipped.json" ] || {{
     echo "MEA-BENCH: no results where they were expected ($MADE)"; finish {EXIT_REPORTS}; }}
-  listing() {{ (cd "$1" && find . -type f ! -path ./run.log -printf '%P %s\\n' | LC_ALL=C sort); }}
-  rsync -a "$MADE/" "$R/" && [ "$(listing "$MADE")" = "$(listing "$R")" ] || {{
+  # The cleaned recording (binary/, tens of GB) never leaves the scratch disk.
+  listing() {{ (cd "$1" && find . -type f ! -path ./run.log ! -path './binary/*' -printf '%P %s\\n' | LC_ALL=C sort); }}
+  rsync -a --exclude=/binary/ "$MADE/" "$R/" && [ "$(listing "$MADE")" = "$(listing "$R")" ] || {{
     echo "MEA-BENCH: the results copy did not match; scratch kept at $NODE:$W"; KEEP=1; finish {EXIT_COPY_RESULTS}; }}
   "$PY" "$W/.lane/manifest.py" "$R" "$UNIT" || {{ KEEP=1; finish {EXIT_COPY_RESULTS}; }}
   echo "MEA-BENCH results copied and checked"

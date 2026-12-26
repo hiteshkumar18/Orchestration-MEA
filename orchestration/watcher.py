@@ -1467,6 +1467,7 @@ class Watcher:
             "nextflow_ks4_batch_size": c.nextflow_ks4_batch_size,
             "run_network": c.run_network, "run_activity": c.run_activity,
             "spike_sorting": not c.driver_options.get("skip_spikesorting"),
+            "kilosort_dup_fix_ms": c.kilosort_dup_fix_ms,
             "nwb_convert": c.nwb_convert, "nwb_compression": c.nwb_compression,
             "stage_locally": c.stage_locally, "scratch_dir": c.scratch_dir,
             "copy_input_first": c.copy_input_first,
@@ -4733,11 +4734,14 @@ class Watcher:
         30 s) cannot: then a small job deletes it on that computer."""
         try:
             with open(log_path, "rb") as fh:
-                fh.seek(max(0, os.path.getsize(log_path) - 65536))
+                fh.seek(max(0, os.path.getsize(log_path) - (1 << 20)))
                 tail = fh.read().decode(errors="replace")
         except OSError:
             tail = ""
-        if ("MEA-BENCH node=" not in tail or "scratch deleted" in tail
+        # A well tried again on another computer adds to the same log: only
+        # what its last job wrote counts.
+        _, started, tail = tail.rpartition("MEA-BENCH node=")
+        if (not started or "scratch deleted" in tail
                 or rc == slurm_backend.EXIT_COPY_RESULTS or not node):
             return
         try:

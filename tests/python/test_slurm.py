@@ -820,6 +820,12 @@ class StopsAndLeftoversTest(Base):
         self.assertEqual(self.submitted(), 1)
         self.assertTrue((self.scratch / token).exists())
 
+        # Tried again on another computer: the first job cleaned up, the second was killed.
+        log.write_text("MEA-BENCH node=node-b\nMEA-BENCH scratch deleted\nMEA-BENCH node=node-a\nprocessing\n")
+        w._sweep_left_scratch(d, "node-a", token, log, None)
+        self.assertEqual(self.submitted(), 2)
+        self.assertTrue(self.wait_for(lambda: not (self.scratch / token).exists(), 20))
+
     def test_cleanup_refuses_odd_tokens(self):
         for bad in ("..", "a/b", "", "x y"):
             with self.assertRaises(ValueError):

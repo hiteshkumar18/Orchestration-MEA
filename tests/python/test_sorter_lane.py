@@ -40,6 +40,9 @@ with open(os.environ["FAKE_SORT_CALLS"], "a") as fh:
 parts = recording.parts[-6:-1]                      # project, date, chip, assay, run
 folder = out.joinpath(*parts) / well
 folder.mkdir(parents=True)
+if "--clean-up" not in spec["args"]:                # as MEA-Analysis leaves it
+    (folder / "binary").mkdir()
+    (folder / "binary" / "traces_cached_seg0.raw").write_text("the cleaned recording")
 print("MEA-BENCH step 1 of 4 · Cleaning the recording", flush=True)
 print("MEA-BENCH step 2 of 4 · Finding neurons with", sorter, flush=True)
 host = os.popen("hostname").read().strip()
@@ -177,6 +180,35 @@ class SorterBench(Base):
         self.assertEqual(self.ended(w, d)["status"], "done")
         self.assertEqual([c[0] for c in self.ran()], ["lupin", "kilosort"])
 
+    def test_the_cleaned_recording_stays_behind(self):
+        # "Clean up" is off unless Settings says otherwise: MEA-Analysis then keeps it.
+        d = self.project("B6J", ["260901"], wells=("well000",)) / "260901"
+        for i, clean in enumerate((False, True)):
+            w = self.make(sorting_output_dir=str(self.root / f"sorted-{i}"))
+            w.cfg.driver_options["clean_up"] = clean
+            w.queue_folders([str(d)], lane="sorters", rerun=True)
+            for job, name in ((JOB_KILOSORT, "Kilosort"), (JOB_LUPIN, "Lupin")):
+                self.assertEqual(self.ended(w, d, job)["status"], "done", (clean, self.st(w, d, job)))
+                f = self.root / f"sorted-{i}" / name / self.folder(name).relative_to(self.sorted_out / name)
+                self.assertTrue(sorter_lane.complete_unit(f, self.W0))
+                self.assertFalse((f / "binary").exists())
+            self.assertEqual(list(self.shared.iterdir()), [], "shared job folders deleted")
+
+    def test_a_result_still_being_copied_is_looked_at_again(self):
+        f, g = self.root / "a", self.root / "b"
+        for x, kept in ((f, 40), (g, 55)):
+            x.mkdir()
+            (x / "done.json").write_text("{}")
+            self.assertIsNone(api._well_result(sorter_lane, x), "summary.json comes last")
+            (x / "summary.json").write_text(json.dumps({"found": 100, "kept": kept, "turned_away": {}}))
+            self.assertEqual(api._well_result(sorter_lane, x)["kept"], kept)
+        # Sorted again: the new done.json is there before the new summary.json.
+        os.utime(f / "done.json", (2e9, 2e9))
+        self.assertEqual(api._well_result(sorter_lane, f)["kept"], 40)
+        (f / "summary.json").write_text(json.dumps({"found": 100, "kept": 41, "turned_away": {}}))
+        os.utime(f / "summary.json", (2e9, 2e9))
+        self.assertEqual(api._well_result(sorter_lane, f)["kept"], 41)
+
     def test_a_well_without_neurons_is_an_answer(self):
         os.environ["FAKE_SORT_SILENT"] = "lupinwell001"
         d = self.project("B6J", ["260901"]) / "260901"
@@ -227,6 +259,7 @@ class SorterBench(Base):
         self.assertEqual({(c[0], c[4]) for c in self.ran()}, {("kilosort", None), ("lupin", 0.5)}, "Kilosort's is off by default")
         self.calls.write_text("")
         fixed = self.make(kilosort_dup_fix_ms=0.3)
+        self.assertEqual(fixed._settings_snapshot(str(d))["kilosort_dup_fix_ms"], 0.3, "the run's page says so")
         fixed.queue_folders([str(d)], lane="sorters", rerun=True)
         self.assertTrue(self.wait_for(lambda: len(self.ran()) == 1, 60))
         self.assertEqual((self.ended(fixed, d)["status"], self.ended(fixed, d, JOB_KILOSORT)["status"]), ("done", "done"))

@@ -429,7 +429,7 @@ function Line({f,report,wells,open,onWells,onLog,onAgain,onHold,onResume,onPrior
                     target="_blank" rel="noopener"><Doc s={14}/> Report</a>}
         {report&&!well&&<FirstLookLink project={f.project}/>}
         {net&&<button className="btn sm" aria-expanded={open} onClick={()=>onWells(f)}><Grid s={14}/> Wells</button>}
-        {(net?.log||scan?.log||well?.log)&&<button className="btn sm" onClick={()=>onLog(f)}><Lines s={14}/> Log</button>}
+        {(net?.log||scan?.log||well?.log)&&<button className="btn sm" onClick={()=>onLog(f,so.length?well:null)}><Lines s={14}/> Log</button>}
         {(net?.run_id||scan?.run_id||well?.run_id)&&<button className="btn sm" title="Steps, wells, outputs and settings of this run"
           onClick={()=>goRun(net?.run_id||scan?.run_id||well?.run_id)}><Chev s={14}/> Details</button>}
         {f.jobs.some(j=>HOLDABLE.includes(j.status))&&<button className="btn sm"
@@ -495,7 +495,7 @@ function Computers({folders,cfg,host,limits,wells,waiting,onLog}){
               <div className="hint-s">{j.backfill?"Master Sheet":j.started_by?`started by ${j.started_by}`:""}
                 {j.started_at?` · running ${dur((Date.now()-Date.parse(j.started_at))/1e3)}`:""}</div>
               {s?.wells>0&&<div className="hint-s">{s.complete} of {s.wells} wells finished so far</div>}
-              {j.log&&<button className="btn ghost sm" onClick={()=>onLog(f)}><Lines s={13}/> Log</button>}
+              {j.log&&<button className="btn ghost sm" onClick={()=>onLog(f,j)}><Lines s={13}/> Log</button>}
             </div>);})}
           {free>0&&<div className="mach-free">{c.slots>1?`${free} slot${free===1?"":"s"} free`:"Free"}
             <span className="hint-s">{waiting==="turn"?" · the next date starts when the running one is finished"
@@ -2084,8 +2084,10 @@ function Sorting({user,cfg,toast,ask,goAdd,goProgress}){
     `${label(x)} is back in line`,"Finished wells are kept; only the others run.");
   const remove=async x=>{
     if(!(await ask({title:`Remove ${label(x)}?`,ok:"Remove",
-      body:"It is taken off this list and will not be sorted. Nothing is deleted. You can add it again under Add recordings."})))return;
-    act(async()=>{for(const [,r] of runs(x))await api("/api/sorting/remove",{method:"POST",body:JSON.stringify({path:r.path})});},
+      body:runs(x).some(([,r])=>r.status==="done")
+        ?"The sorter that has not finished is taken off this date. The finished one stays here with its results. Nothing is deleted."
+        :"It is taken off this list and will not be sorted. Nothing is deleted. You can add it again under Add recordings."})))return;
+    act(async()=>{for(const [,r] of runs(x))if(r.status!=="done")await api("/api/sorting/remove",{method:"POST",body:JSON.stringify({path:r.path})});},
       `${label(x)} removed`,"Nothing was deleted.");};
   const off=!cfg.sorting_enabled, bad=(d.problems||[]).join(" ");
   const now=d.dates.filter(x=>state(x)==="running"), dates=k=>`${k} date${k===1?"":"s"}`;
@@ -2721,7 +2723,7 @@ function App({user,onSignOut}){
   const onWells=f=>{const o=!openW[f.folder];setOpenW(x=>({...x,[f.folder]:o}));
     const settled=folderState(f.jobs)==="done"&&wells[f.folder]&&!wells[f.folder].error;
     if(o&&!settled)fetchWells(f.folder,f.jobs.find(j=>j.job==="network")?.log);};
-  const onLog=f=>{const j=f.jobs.find(x=>x.job==="network"&&x.log)||f.jobs.find(x=>x.log);if(!j)return;
+  const onLog=(f,own)=>{const j=(own?.log&&own)||f.jobs.find(x=>x.job==="network"&&x.log)||f.jobs.find(x=>x.log);if(!j)return;
     const dt=prettyDate(f.date);const l={path:j.log,title:`${dt.big} ${dt.year} · ${jobName(j.job)}`,lines:[]};
     setLog(l);loadLog(l);};
   const onAgain=async f=>{

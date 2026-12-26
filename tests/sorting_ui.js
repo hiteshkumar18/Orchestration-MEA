@@ -28,7 +28,7 @@ function page(hash,cfg,options={skip_spikesorting:true},runs=[]){
   global.window=w; global.document=w.document; global.navigator=w.navigator;
   global.HTMLElement=w.HTMLElement; global.Element=w.Element;
   global.requestAnimationFrame=w.requestAnimationFrame; global.cancelAnimationFrame=w.cancelAnimationFrame;
-  const posts=[], gets=[];
+  const posts=[], gets=[], urls=[];
   const data={
    '/api/status':{running:true,runs,counts:{},events:[],candidates:[],scanning:false,resumable:0,projects:[{path:P,name:'B6J_09092026_PVS',paused:false,exists:true,counts:{}}],
      output_dir:'/out',enabled_jobs:['network'],limits:{network:1},active_jobs:runs.length?{kilosort:1}:{}},
@@ -42,9 +42,10 @@ function page(hash,cfg,options={skip_spikesorting:true},runs=[]){
    '/api/browse':{path:P,parent:'/nas/Lab',entries:[{name:'260929',path:P+'/260929',is_run:true,recordings:4,finished:true}]},
    '/api/queue/inspect':{folders:[]},'/api/sorting':{enabled:true,output_dir:'/out-so',problems:cfg?.sorting_problems||[],dates:DATES},
   };
-  w.fetch=(u,opt)=>{const p=String(u).split('?')[0];
+  w.fetch=(u,opt)=>{const p=String(u).split('?')[0]; urls.push(String(u));
     if(opt&&opt.method==='POST') posts.push({p,body:JSON.parse(opt.body||'{}')}); else gets.push(p);
     let body=(opt&&opt.method==='POST'&&!data[p])?{ok:true}:(data[p]??{});
+    if(/log/.test(p)&&!data[p]) body={lines:['step 1'],path:'x'};
     if(p.startsWith('/api/sorting/results/')) body={same:11,sorters:{
       kilosort:{result:res(21,14,{label:'Kilosort',turned_away:{'Low Presence':5,'Low Amp':3}}),folder:'/out-so/Kilosort/x',
         pictures:{raster:'raster_burst_plot_60s.png'},files:['metrics_curated.xlsx','waveforms_grid.pdf']},
@@ -58,7 +59,7 @@ function page(hash,cfg,options={skip_spikesorting:true},runs=[]){
   const txt=()=>w.document.body.textContent.replace(code,'');
   const btn=(re,within=w.document)=>[...within.querySelectorAll('button')].find(b=>re.test((b.textContent||'').trim()));
   const click=x=>x.dispatchEvent(new w.MouseEvent('click',{bubbles:true}));
-  return {w,posts,gets,errors,txt,btn,click,$,all};
+  return {w,posts,gets,urls,errors,txt,btn,click,$,all};
 }
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const fails=[];
@@ -115,6 +116,12 @@ const picks=x=>x.all('.sortopt').map(o=>o.querySelector('b').textContent+(o.quer
   p.click(p.btn(/^Remove$/,p.$('.modal'))); await wait(300);
   check(p.posts.find(x=>x.p==='/api/sorting/remove')?.body.path===P+'/260929::lupin','remove asks first, then takes it off the list');
 
+  const before=p.posts.length;
+  p.click(p.btn(/Remove/,rows()[2])); await wait(200);
+  check(p.$('.modal').textContent.includes('stays here with its results'),'removing a date with one finished sorter says it stays');
+  p.click(p.btn(/^Remove$/,p.$('.modal'))); await wait(300);
+  check(p.posts.slice(before).map(x=>x.body.path).join()===P+'/260928::kilosort','and leaves the finished one alone');
+
   // One well, side by side.
   p.click(p.btn(/Compare/,rows()[0])); await wait(400);
   check(p.gets.includes('/api/sorting/results/B6J_09092026_PVS/260930/u_well000'),'the first well’s results');
@@ -127,11 +134,16 @@ const picks=x=>x.all('.sortopt').map(o=>o.querySelector('b').textContent+(o.quer
   check(rows().length===3,'back to the list');
 
   // Progress: both sorters of a date on one line.
-  const job=(s,status)=>({path:`${P}/260930::${s}`,date:'260930',project:'B6J_09092026_PVS',job:s,status,started_at:new Date().toISOString()});
+  const job=(s,status)=>({path:`${P}/260930::${s}`,log:`/out-so/${s}.log`,nf_units:{u_well000:{status:'running',node:'computer-'+s}},folder:P+'/260930',run:'260930',job:s,status,started_at:new Date().toISOString()});
   const g=page('progress',ON,undefined,[job('kilosort','running'),job('lupin','dispatched')]); await wait(1500);
   check(g.txt().includes('Spike sorting · Kilosort')&&!/undefined/.test(g.txt()),'progress names the sorter');
 
-  const errs=[off,a,std,bad,s,p,g].flatMap(x=>x.errors);
+  const g2=page('progress',ON,undefined,[job('kilosort','running'),job('lupin','running')]); await wait(1500);
+  const card=g2.all('.mach-j').find(x=>x.textContent.includes('Lupin'));
+  g2.click(g2.btn(/Log/,card)); await wait(300);
+  check(g2.urls.some(u=>u.includes(encodeURIComponent('/out-so/lupin.log')))&&!g2.urls.some(u=>u.includes('kilosort.log')),'a computer’s Log is that sorter’s');
+
+  const errs=[off,a,std,bad,s,p,g,g2].flatMap(x=>x.errors);
   check(errs.length===0,'no page errors'+(errs[0]?': '+errs[0].slice(0,300):''));
   console.log(fails.length?`\n${fails.length} FAILED`:'\nall passed');
   process.exit(fails.length?1:0);
