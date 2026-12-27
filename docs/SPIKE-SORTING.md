@@ -85,6 +85,18 @@ knows the true number of neurons: this shows how the results differ, not which i
 - Burst numbers depend on the sorter (240430, median well: 81 bursts a minute with Lupin, 63
   with Kilosort; why, see below). **Never compare a date sorted with one to a date sorted with the other.**
 
+**14 MaxOne recordings (2026-12-26)**, CDKL5-R59X_MaxOnePlus_T1_05202025_PS:
+
+| Date | Recordings | Kilosort found / kept | Lupin found / kept | In common |
+|---|---|---|---|---|
+| 250523 (no stimulation) | 4 | 1,409 / 679 | 1,271 / 913 | 544 |
+| 250620 (most with light stimulation) | 10 | 7,355 / 706 | 10,699 / 652 | 264 |
+
+- Without stimulation the picture is the same as on MaxTwo: Lupin keeps more.
+- **With stimulation, do not trust either sorter as it is.** Both list around a thousand units and
+  the quality check turns away more than nine in ten. The two baseline recordings of that date
+  are like 250523. The stimulation would have to be cut out before sorting; nothing here does that.
+
 **Time to find the neurons**, one well: on 240430 typically 8 minutes with Kilosort (at
 most 18) and 24 with Lupin (1 minute in the quietest wells, at most 45 on the towers and 92
 on BenShalomLabServer). In the small organoid wells both take under 4 minutes, Lupin less.
@@ -130,13 +142,31 @@ and shared bursts explain.
 twice, which looks like contamination, and good neurons are turned away. This switch
 in Settings counts a neuron's spikes less than 0.3 ms apart once. On the recordings
 where every neuron is known it kept 445 good neurons instead of 386, with 6.2% wrong
-units instead of 6.6%. It starts off, and holds only for this choice of sorter: the
+units instead of 6.6%. On real wells sorted with and without it (2026-12-26):
+
+| Date | Wells | Kept without | Kept with |
+|---|---|---|---|
+| 240430 | 41 | 16,864 | 17,868 (+6%) |
+| 231207 and 240208 | 17 | 426 | 434 |
+
+On 240430 more neurons were kept in 36 wells and fewer in 4; in the quiet wells the
+difference is no larger than between two runs. **We suggest turning it on when Kilosort is
+used.** It starts off, and holds only for this choice of sorter: the
 standard analysis is not changed.
 
 ## Good to know
 
-- **Two runs are never exactly the same.** Lupin run again on the same wells found about the
-  same number of units (56,785 and 56,820); single wells differ a little more.
+- **Two runs are never exactly the same.** On the six small wells of 240112, run twice, Kilosort
+  kept from 2 fewer to 9 more, Lupin from 4 fewer to 3 more. About 9 in 10 of the neurons Lupin
+  kept were the same ones.
+- **Lupin's memory.** Comparing spikes with neurons needs memory for every neuron and worker. A
+  recording with over a thousand candidate neurons did not fit a job's 32 GB, so Lupin
+  now uses as many workers as fit (`run.log` says how many). That only makes it slower: up to 49
+  minutes for the busiest MaxOne recording.
+- **Flat moments.** Light stimulation leaves almost the whole array flat for moments. Lupin sets its
+  spike thresholds on five random pieces of the recording, and flat ones made them too low, or
+  zero, which stopped it. It now measures only pieces that hold a signal. In 60 moments
+  checked in each of the 69 wells without stimulation above, there were none.
 - **Many kept units hold only part of a neuron's spikes**: in the recordings where every
   neuron is known, 45% of Lupin's and 41% of Kilosort's. They are not counted as wrong above.
   The bigger the spikes, the fewer: above 60 µV, 11% of Lupin's and 22% of Kilosort's.
