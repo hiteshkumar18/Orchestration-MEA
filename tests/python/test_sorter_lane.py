@@ -223,6 +223,7 @@ class SorterBench(Base):
         w = self.make()
         for sorter, rc, says, why in (
                 ("lupin", "1", "ValueError: broken", "finding the neurons failed"),
+                ("lupin", "1", "concurrent.futures.process.BrokenProcessPool: A process was terminated", "needs more memory than"),
                 ("lupin", "74", "", "the Lupin software was not found"),
                 ("kilosort", "1", "torch.OutOfMemoryError: CUDA out of memory.", "graphics card ran out of memory on every computer"),
                 ("kilosort", "75", "", "graphics card stayed busy")):
@@ -293,6 +294,55 @@ class SorterBench(Base):
                     {"token": "a/b"}):
             with self.assertRaises(ValueError):
                 sorter_lane.job_script(sorter="lupin", **{**script, **bad})
+
+
+class LupinMemoryTest(unittest.TestCase):
+    """lupin_sort.py, with Lupin's software (not installed here) played by mocks."""
+    def setUp(self):
+        self.matching = mock.MagicMock()
+        fake = {name: mock.MagicMock() for name in (
+            "spikeinterface", "spikeinterface.core", "spikeinterface.sorters", "spikeinterface.sortingcomponents")}
+        fake["spikeinterface.sortingcomponents.matching"] = mock.MagicMock(main=self.matching)
+        patch = mock.patch.dict(sys.modules, fake)
+        patch.start()
+        self.addCleanup(patch.stop)
+        sys.modules.pop("lupin_sort", None)
+        import lupin_sort
+        self.lupin = lupin_sort
+        self.addCleanup(sys.modules.pop, "lupin_sort", None)
+
+    def test_only_as_many_workers_as_the_memory_holds(self):
+        fit = self.lupin.workers_that_fit
+        self.assertEqual(fit(27000, 300, 10670, 16), 16, "a MaxTwo well keeps them all")
+        self.assertEqual(fit(27000, 1200, 20670, 16), 8)
+        self.assertEqual(fit(27000, 2500, 20670, 16), 4)
+        self.assertEqual(fit(-5, 9000, 20670, 16), 1)
+        with mock.patch.dict(os.environ, {"SLURM_MEM_PER_NODE": "32768"}):
+            self.assertTrue(20000 < self.lupin.memory_left() < 32768 - 4096)
+
+    def test_stopped_workers_are_tried_again_with_half(self):
+        tried = []
+
+        def run(recording, nodes, job_kwargs, *a, **k):
+            tried.append(job_kwargs["n_jobs"])
+            if job_kwargs["n_jobs"] > self.enough:
+                raise self.lupin.BrokenProcessPool("stopped")
+            return "spikes", job_kwargs["chunk_duration"], k
+        self.matching.run_node_pipeline = run
+        node, recording = mock.MagicMock(), mock.MagicMock()
+        node.get_margin.return_value, node.templates.num_samples, node.templates.unit_ids = 300, 70, range(100)
+        recording.get_sampling_frequency.return_value = 20000.0
+        with mock.patch.object(self.lupin, "memory_left", return_value=27000):
+            self.lupin.match_within_memory()
+            for self.enough, steps in ((16, [16]), (5, [16, 8, 4]), (0, [16, 8, 4, 2, 1])):
+                tried.clear()
+                go = lambda: self.matching.run_node_pipeline(  # noqa: E731
+                    recording, [node], {"n_jobs": 16, "chunk_duration": "1s"}, names=["spikes"])
+                if self.enough:
+                    self.assertEqual(go(), ("spikes", "1s", {"names": ["spikes"]}))
+                else:
+                    self.assertRaises(self.lupin.BrokenProcessPool, go)
+                self.assertEqual(tried, steps)
 
 
 class PartsTest(unittest.TestCase):

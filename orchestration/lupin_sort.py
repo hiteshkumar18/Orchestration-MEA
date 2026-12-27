@@ -6,11 +6,13 @@ Reads the recording MEA-Analysis cleaned and writes <work folder>/spikes.npz
 (samples, units: one entry per spike) and version.json. sort_well.py hands them
 back to MEA-Analysis, which has an older SpikeInterface without Lupin. A well
 with nothing to sort gives no spikes: Lupin itself stops with an error there.
+<workers> is the most to use; matching gets as many as fit the job's memory.
 """
 import json
 import os
 import shutil
 import sys
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import numpy as np
@@ -60,11 +62,54 @@ def stop_when_empty(fewest: float) -> list:
     return empty
 
 
+def memory_left(reserve_mb: float = 4096) -> float:
+    """MB this job may still use: what Slurm gave it (else what the computer
+    has free), without this process and a reserve for MEA-Analysis, which waits."""
+    def value(path, key):
+        return next(int(line.split()[1]) / 1024 for line in Path(path).read_text().splitlines() if line.startswith(key))
+    given = float(os.environ.get("SLURM_MEM_PER_NODE") or 0)
+    left = given - value("/proc/self/status", "VmRSS:") if given else value("/proc/meminfo", "MemAvailable:")
+    return left - reserve_mb
+
+
+def workers_that_fit(left_mb: float, templates: int, samples: int, most: int) -> int:
+    """How many matching workers fit in `left_mb`. Each compares every neuron
+    with one piece of the recording; measured with 300 to 2500 neurons, that
+    takes 31 times neurons x samples x 4 bytes."""
+    each = 32 * templates * samples * 4 / 2**20 + 300
+    return max(1, min(most, int(left_mb / each)))
+
+
+def match_within_memory(seconds: float = 1.0) -> None:
+    """Have Lupin match neurons to spikes with as many workers as the job's
+    memory holds, and with half as many when some were stopped all the same.
+    The number of workers makes it slower or faster, never different."""
+    from spikeinterface.sortingcomponents.matching import main as matching
+    run = matching.run_node_pipeline
+
+    def fitted(recording, nodes, job_kwargs, *a, **k):
+        node, most = nodes[0], int(job_kwargs["n_jobs"])
+        samples = int(seconds * recording.get_sampling_frequency()) + 2 * node.get_margin() + node.templates.num_samples
+        templates = len(node.templates.unit_ids)
+        workers = workers_that_fit(memory_left(), templates, samples, most)
+        while True:
+            print(f"Lupin matches {templates} candidate neurons with {workers} of {most} workers", flush=True)
+            try:
+                return run(recording, nodes, {**job_kwargs, "n_jobs": workers}, *a, **k)
+            except BrokenProcessPool:
+                if workers == 1:
+                    raise
+                workers //= 2
+                print("Lupin's workers were stopped, most likely for lack of memory", flush=True)
+    matching.run_node_pipeline = fitted
+
+
 def main() -> None:
     recording, work, workers = si.load(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
     folder = work / "lupin"
     lowest = ss.get_default_sorter_params("lupin")["min_firing_rate"]
     empty = stop_when_empty(lowest * recording.get_total_duration())
+    match_within_memory()
     try:
         sorting = ss.run_sorter("lupin", recording, folder=folder, remove_existing_folder=True, verbose=False,
                                 raise_error=True, **settings(recording.get_sampling_frequency()),

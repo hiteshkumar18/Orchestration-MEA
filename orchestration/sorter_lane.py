@@ -40,6 +40,7 @@ EXIT_SORT = 82
 EXIT_MEASURE = 81
 EXIT_REPORTS = 80
 EXIT_GPU_MEMORY = 79
+EXIT_MEMORY = 78
 EXIT_SAY = {
     EXIT_GPU_BUSY: "the graphics card stayed busy with other work for the whole waiting time",
     EXIT_NO_SOFTWARE: "the Lupin software was not found on the cluster computer",
@@ -47,7 +48,8 @@ EXIT_SAY = {
     EXIT_SORT: "finding the neurons failed",
     EXIT_MEASURE: "measuring the neurons failed",
     EXIT_REPORTS: "the quality check or the pictures failed",
-    EXIT_GPU_MEMORY: "the graphics card ran out of memory"}
+    EXIT_GPU_MEMORY: "the graphics card ran out of memory",
+    EXIT_MEMORY: "the well needs more memory than one sorting job gets"}
 
 # MEA-Analysis settings that are not passed on: this lane chooses the sorter
 # and the folders itself, always starts fresh, and has no driver or project
@@ -249,6 +251,7 @@ case $rc in
   74) rc={EXIT_NO_SOFTWARE} ;;
   *) echo "MEA-BENCH analysis exit=$rc"
      if grep -q "CUDA out of memory" "$W/run.out"; then rc={EXIT_GPU_MEMORY}
+     elif grep -q "^concurrent.futures.process.BrokenProcessPool\\|^MemoryError\\|_ArrayMemoryError" "$W/run.out"; then rc={EXIT_MEMORY}
      else case "$(grep -o '^MEA-BENCH step [1-4]' "$W/run.out" | tail -1)" in
        *4) rc={EXIT_REPORTS} ;; *3) rc={EXIT_MEASURE} ;; *2) rc={EXIT_SORT} ;; *) rc={EXIT_CLEAN} ;;
      esac; fi ;;
