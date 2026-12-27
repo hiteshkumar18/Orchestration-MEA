@@ -401,6 +401,42 @@ def iter_blocks(f: h5py.File) -> Iterator[tuple[int, h5py.Group]]:
         yield wid, blk
 
 
+def block_problems(f: h5py.File) -> list[str]:
+    """What stops this file from being measured completely, in words.
+
+    ``iter_blocks`` passes over a block it cannot read. For a scan that is a
+    wrong number rather than a gap: each block is one part of the array, so a
+    well that loses one reads as less active than it was. An empty ``spikes``
+    table is fine, that is a silent block. A missing table is not.
+    """
+    problems: list[str] = []
+    for key in sorted(f["data_store"]) if "data_store" in f else []:
+        blk = f["data_store"][key]
+        if not isinstance(blk, h5py.Group):
+            continue
+        missing = [name for name in ("well_id", "settings/mapping", "spikes") if name not in blk]
+        if missing:
+            problems.append(f"{key} has no {' or '.join(missing)}")
+            continue
+        try:
+            int(_first(blk["well_id"]))
+        except Exception:  # noqa: BLE001
+            problems.append(f"{key} has an unreadable well_id")
+        if blk["spikes"].shape[0] and block_uv_per_unit(blk) is None:
+            problems.append(f"{key} has no amplitude scale (settings/lsb)")
+    return problems
+
+
+def block_uv_per_unit(blk: h5py.Group) -> Optional[float]:
+    """µV per ADC unit of a block's spike amplitudes, or None when it is not
+    saved. ``settings/lsb`` is volts per unit (about 6.3 µV at gain 512)."""
+    try:
+        lsb = float(_first(blk["settings/lsb"]))
+    except Exception:  # noqa: BLE001
+        return None
+    return lsb * 1e6 if np.isfinite(lsb) and lsb > 0 else None
+
+
 def block_duration_s(blk: h5py.Group) -> float:
     """Recording length of a block, in seconds (times are epoch milliseconds)."""
     try:
@@ -478,18 +514,23 @@ def extract_file(path: Path, max_spikes_per_block: int = 0, *,
 
     Spike counts and routed time accumulate across all blocks, so a scan that
     visits an electrode in several configurations is handled correctly.
+
+    Raises ``ValueError`` when a block cannot be read or its amplitudes cannot
+    be put in µV (see ``block_problems``), before anything is measured.
     """
     wells: dict[int, WellActivity] = {}
 
     with h5py.File(path, "r") as f:
+        problems = block_problems(f)
+        if problems:
+            shown = "; ".join(problems[:5]) + (f"; and {len(problems) - 5} more" if len(problems) > 5 else "")
+            raise ValueError(f"incomplete recording, not measured: {shown}")
         plate = read_wellplate(f)
 
         # electrode id -> accumulated (spikes, seconds, |amplitude| sum, x, y)
         acc: dict[int, dict[int, list[float]]] = {}
 
         for wid, blk in iter_blocks(f):
-            if "settings/mapping" not in blk:
-                continue
             mapping = blk["settings/mapping"][:]
             duration = block_duration_s(blk)
 
@@ -504,10 +545,9 @@ def extract_file(path: Path, max_spikes_per_block: int = 0, *,
                 wa.sampling_hz = float(_first(blk["settings/sampling"]) or 0)
             if not wa.spike_threshold and "settings/spike_threshold" in blk:
                 wa.spike_threshold = float(_first(blk["settings/spike_threshold"]) or 0)
-            # Spike amplitudes are stored in ADC units; settings/lsb is volts
-            # per unit (about 6.3 µV at gain 512).
-            lsb = float(_first(blk["settings/lsb"]) or 0) if "settings/lsb" in blk else 0.0
-            to_uv = lsb * 1e6 if lsb > 0 else 1.0
+            # Spike amplitudes are stored in ADC units. Only a block without
+            # spikes gets here without a scale, and it has nothing to convert.
+            to_uv = block_uv_per_unit(blk) or 0.0
 
             # channel -> electrode/x/y for this configuration
             chan = mapping["channel"].astype(np.int64)
@@ -1214,7 +1254,9 @@ def discover(path: Path, assay_subfolder: Optional[str] = "ActivityScan",
 
     Logs what was searched and what matched: an empty result is the most common
     surprise here, and it is almost always the assay folder not being named what
-    was assumed, or the recordings sitting at a different depth.
+    was assumed, or the recordings sitting at a different depth. Never falls
+    back to the recordings of another assay: a Network recording measured as a
+    scan gives plausible numbers that mean something else.
     """
     if path.is_file():
         LOG.info("Target is a single file: %s", path)
@@ -1240,11 +1282,12 @@ def discover(path: Path, assay_subfolder: Optional[str] = "ActivityScan",
             return filtered
         # Naming the folders that *do* exist is what usually solves this.
         present = sorted({part for p in hits for part in p.relative_to(path).parts[:-1]})
-        LOG.warning(
+        LOG.error(
             "None of the %d recording(s) sit under a folder named '%s'. "
-            "Folders seen on those paths: %s. Processing all %d instead — "
-            "pass --assay-subfolder '' to silence this, or the correct name to filter.",
-            len(hits), assay_subfolder, ", ".join(present[:15]) or "(none)", len(hits))
+            "Folders seen on those paths: %s. Nothing was processed. Pass the right name with "
+            "--assay-subfolder, or --assay-subfolder '' to process every recording.",
+            len(hits), assay_subfolder, ", ".join(present[:15]) or "(none)")
+        return []
     return hits
 
 
@@ -1290,11 +1333,11 @@ def main(argv=None) -> None:
 
     targets = discover(a.path, a.assay_subfolder or None)
     if not targets:
-        raise SystemExit(f"No {'data.raw.h5'} found under {a.path}")
+        raise SystemExit(f"No recordings to process under {a.path}. See the message above.")
     LOG.info("Processing %d recording(s)", len(targets))
 
     summaries = []
-    failed = 0
+    failed: list[dict[str, str]] = []
     for t in targets:
         try:
             s = process_file(t, a.output_dir, figures=not a.no_figures,
@@ -1307,13 +1350,13 @@ def main(argv=None) -> None:
             if s:
                 summaries.append(s)
         except Exception as exc:  # noqa: BLE001 - one bad file must not stop the batch
-            failed += 1
+            failed.append({"source": str(t), "error": str(exc)})
             LOG.exception("Failed on %s: %s", t, exc)
 
     # Every recording failed: say so with the exit code, or the run would be
     # reported as done with nothing saved.
-    if failed and failed == len(targets):
-        raise SystemExit(f"All {failed} recording(s) failed — nothing was saved. "
+    if failed and len(failed) == len(targets):
+        raise SystemExit(f"All {len(failed)} recording(s) failed — nothing was saved. "
                          "See the errors above.")
 
     if summaries:
@@ -1322,11 +1365,15 @@ def main(argv=None) -> None:
         index.write_text(json.dumps({
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "runs": summaries,
+            # Recordings that could not be measured, and why.
+            "failed": failed,
         }, indent=2))
         total = sum(len(s["wells"]) for s in summaries)
         failing = sum(1 for s in summaries for w in s["wells"] if w["qc"] != "pass")
         LOG.info("Done — %d run(s), %d well(s), %d flagged. Index: %s",
                  len(summaries), total, failing, index)
+        for item in failed:
+            LOG.error("Not measured: %s: %s", item["source"], item["error"])
 
 
 if __name__ == "__main__":

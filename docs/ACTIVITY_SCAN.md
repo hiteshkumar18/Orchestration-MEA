@@ -45,6 +45,22 @@ python orchestration/activity_scan.py <network>/data.raw.h5 --assay-subfolder ""
 
 Requires `h5py`, `numpy`, `matplotlib` — all already in `requirements.txt`.
 
+## When a recording is refused
+
+A recording is not measured when its numbers would be wrong without looking wrong:
+
+* **A block has no `spikes`, `settings/mapping` or `well_id`.** Each block is one part of the
+  array, so leaving it out makes the well look less active than it was. An empty `spikes` table
+  is fine: that block was silent.
+* **A block with spikes has no usable `settings/lsb`.** Its amplitudes cannot be put in µV.
+
+The other recordings of the folder still run. The refused ones are listed with the reason under
+`failed` in `activity_scan_index.json` and at the end of the log. The exit code is an error only
+when every recording failed.
+
+A folder with no recording under the `--assay-subfolder` name (default `ActivityScan`) is not
+processed at all. Pass `--assay-subfolder ""` to measure every recording in it.
+
 ## Output
 
 Per run, under `<output>/<chip>/<run_id>/`:
@@ -57,7 +73,8 @@ Per run, under `<output>/<chip>/<run_id>/`:
 | `plate_overview.png` | every well on a shared colour scale |
 | `group_comparison.png` | metrics by experimental group, wells shown individually |
 
-Plus `activity_scan_index.json` at the top level, aggregating every run.
+Plus `activity_scan_index.json` at the top level, aggregating every run and listing the
+recordings that failed.
 
 ## What the timing analysis adds
 

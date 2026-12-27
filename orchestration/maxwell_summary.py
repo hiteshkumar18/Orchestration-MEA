@@ -36,8 +36,8 @@ from typing import Optional
 import h5py
 import numpy as np
 
-from activity_scan import (_first, block_duration_s, find_chip_network, iter_blocks,
-                           read_wellplate)
+from activity_scan import (_first, block_duration_s, block_problems, block_uv_per_unit,
+                           find_chip_network, iter_blocks, read_wellplate)
 
 LOG = logging.getLogger("mea.maxwell_summary")
 
@@ -53,11 +53,6 @@ ISI_MAX_MS = 150.0
 # --------------------------------------------------------------------------- #
 # Reading
 # --------------------------------------------------------------------------- #
-def _uv_per_unit(blk: h5py.Group) -> float:
-    lsb = float(_first(blk["settings/lsb"]) or 0) if "settings/lsb" in blk else 0.0
-    return lsb * 1e6 if lsb > 0 else 1.0
-
-
 def _first_frame(blk: h5py.Group, spikes: np.ndarray) -> int:
     if "groups/routed/frame_nos" in blk and blk["groups/routed/frame_nos"].shape[0]:
         return int(blk["groups/routed/frame_nos"][0])
@@ -99,13 +94,15 @@ def read_network(path: Path, window_s: float = NETWORK_WINDOW_S) -> dict[int, di
 
 def read_scan(path: Path) -> dict[int, dict]:
     """Per well, over all scan blocks: firing rate (Hz), mean |amplitude| (µV)
-    and the interspike intervals below ``ISI_MAX_MS`` of every electrode."""
+    and the interspike intervals below ``ISI_MAX_MS`` of every electrode.
+    Raises ``ValueError`` for a scan ``activity_scan.py`` would refuse too."""
     acc: dict[int, dict] = {}
     with h5py.File(path, "r") as f:
+        problems = block_problems(f)
+        if problems:
+            raise ValueError(f"incomplete recording, not measured: {'; '.join(problems[:5])}")
         labels = _labels(f)
         for wid, blk in iter_blocks(f):
-            if "settings/mapping" not in blk:
-                continue
             a = acc.setdefault(wid, {"label": labels.get(wid, f"Well {wid}"),
                                      "n": np.zeros(ROWS * COLS), "amp": np.zeros(ROWS * COLS),
                                      "secs": np.zeros(ROWS * COLS), "isi": []})
@@ -123,7 +120,7 @@ def read_scan(path: Path) -> dict[int, dict]:
             ok[ok] = e_of[ch[ok]] >= 0
             e = e_of[ch[ok]]
             np.add.at(a["n"], e, 1)
-            np.add.at(a["amp"], e, np.abs(sp["amplitude"][ok].astype(np.float64)) * _uv_per_unit(blk))
+            np.add.at(a["amp"], e, np.abs(sp["amplitude"][ok].astype(np.float64)) * block_uv_per_unit(blk))
             o = np.lexsort((sp["frameno"][ok], e))
             es, ts = e[o], sp["frameno"][ok][o] / fs * 1000.0
             d = np.diff(ts)[es[1:] == es[:-1]]
