@@ -62,6 +62,37 @@ def stop_when_empty(fewest: float) -> list:
     return empty
 
 
+def measure_noise_on_signal(tries: int = 50) -> None:
+    """Have Lupin set its spike thresholds on pieces of the recording that hold
+    a signal. It takes five half-second pieces at random. Stimulation can leave
+    the array flat for a moment (exactly zero once cleaned): one or two such
+    pieces lower the thresholds, three make them zero and stop Lupin. The draw
+    also gets a fixed start, so a second run measures the same pieces."""
+    from spikeinterface.sortingcomponents.peak_detection import matched_filtering as detection
+    draw, detector = detection.get_random_data_chunks, detection.MatchedFilteringPeakDetector
+    prepare = detector.__init__
+
+    def with_signal(recording, **k):
+        best, least, chosen = None, 2.0, 0
+        for seed in range(42, 42 + tries):
+            pieces = draw(recording, **{**k, "seed": seed})
+            flat = float((pieces == 0).mean())
+            if flat < least:
+                best, least, chosen = pieces, flat, seed - 41
+            if least < 0.01:
+                break
+        if chosen > 1:
+            print(f"Lupin measures the noise on draw {chosen} ({least:.0%} flat): the first had flat pieces", flush=True)
+        return best
+
+    def prepared(self, *a, **k):
+        prepare(self, *a, **k)
+        # An electrode without any signal has no spikes, and no zero to divide by.
+        self.abs_thresholds[self.abs_thresholds == 0] = 1e30
+    detection.get_random_data_chunks = with_signal
+    detector.__init__ = prepared
+
+
 def memory_left(reserve_mb: float = 4096) -> float:
     """MB this job may still use: what Slurm gave it (else what the computer
     has free), without this process and a reserve for MEA-Analysis, which waits."""
@@ -109,6 +140,7 @@ def main() -> None:
     folder = work / "lupin"
     lowest = ss.get_default_sorter_params("lupin")["min_firing_rate"]
     empty = stop_when_empty(lowest * recording.get_total_duration())
+    measure_noise_on_signal()
     match_within_memory()
     try:
         sorting = ss.run_sorter("lupin", recording, folder=folder, remove_existing_folder=True, verbose=False,

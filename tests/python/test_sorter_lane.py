@@ -296,13 +296,14 @@ class SorterBench(Base):
                 sorter_lane.job_script(sorter="lupin", **{**script, **bad})
 
 
-class LupinMemoryTest(unittest.TestCase):
+class LupinTest(unittest.TestCase):
     """lupin_sort.py, with Lupin's software (not installed here) played by mocks."""
     def setUp(self):
-        self.matching = mock.MagicMock()
+        self.matching, self.detection = mock.MagicMock(), mock.MagicMock()
         fake = {name: mock.MagicMock() for name in (
             "spikeinterface", "spikeinterface.core", "spikeinterface.sorters", "spikeinterface.sortingcomponents")}
         fake["spikeinterface.sortingcomponents.matching"] = mock.MagicMock(main=self.matching)
+        fake["spikeinterface.sortingcomponents.peak_detection"] = mock.MagicMock(matched_filtering=self.detection)
         patch = mock.patch.dict(sys.modules, fake)
         patch.start()
         self.addCleanup(patch.stop)
@@ -310,6 +311,30 @@ class LupinMemoryTest(unittest.TestCase):
         import lupin_sort
         self.lupin = lupin_sort
         self.addCleanup(sys.modules.pop, "lupin_sort", None)
+
+    def test_the_noise_is_measured_where_there_is_a_signal(self):
+        flat = {42: 0.6, 43: 0.2, 44: 0.0}
+        seeds = []
+
+        def draw(recording, seed, **k):
+            seeds.append(seed)
+            pieces = np.ones((1000, 4))
+            pieces[:int(1000 * flat.get(seed, 0.3))] = 0
+            return pieces
+
+        class Detector:
+            def __init__(self, recording):
+                self.abs_thresholds = np.array([[0.0, 2.0]])
+        self.detection.get_random_data_chunks, self.detection.MatchedFilteringPeakDetector = draw, Detector
+        self.lupin.measure_noise_on_signal()
+        noise = lambda: self.detection.get_random_data_chunks("recording", num_chunks_per_segment=5)  # noqa: E731
+        self.assertEqual((noise().mean(), seeds), (1.0, [42, 43, 44]))
+        seeds.clear()
+        flat[42] = 0.0
+        self.assertEqual((noise().mean(), seeds), (1.0, [42]), "a normal recording: the first draw")
+        flat.update({42: 0.6, 44: 0.4})
+        self.assertAlmostEqual(noise().mean(), 0.8, msg="flat everywhere: the best of them")
+        self.assertEqual(Detector("recording").abs_thresholds.tolist(), [[1e30, 2.0]])
 
     def test_only_as_many_workers_as_the_memory_holds(self):
         fit = self.lupin.workers_that_fit
