@@ -44,7 +44,15 @@ TABLES.mkdir(exist_ok=True)
 MANIFEST = json.loads((_args.manifest or (HANDOFF / "MANIFEST.json")).read_text())
 SOURCES: dict[str, set[str]] = {"network": set(), "activity": set()}
 
-ARTIFACT_HZ = 100.0          # report-side flag: mean rate above this over the whole recording
+ARTIFACT_HZ = 50.0           # electrode QC: a channel whose mean rate over the
+                             # whole recording exceeds this is not biological.
+                             # Channel rates are bimodal: the biological mode dies
+                             # away by 30 Hz, only 0.09% of channels fall between
+                             # 30 and 100 Hz, and a second mode sits above 100 Hz,
+                             # mostly above 1000 Hz. Any cut in 30 to 100 Hz gives
+                             # the same answer. See
+                             # project-docs/Electrode_QC_Proposal_2026-12-27.md
+MIN_CLEAN_CHANNELS = 25      # below this, too little is left to analyse
 NOISE_BURST_PER_MIN = 60.0   # report-side flag: more than one network burst per second
 CHIP_COLOURS = ["#2563eb", "#d97706", "#059669", "#dc2626", "#7c3aed", "#0891b2",
                 "#db2777", "#65a30d"]
@@ -307,8 +315,15 @@ for w in sorted(MANIFEST["network_wells"], key=lambda x: (x["chip_id"], x["well"
     us.insert(0, "chip", w["chip_id"]); us.insert(1, "run", w["run_id"]); us.insert(2, "well", w["well"])
     unit_frames.append(us)
 
-    spiking = us[us["spikes"] > 0]
+    # Electrodes above ARTIFACT_HZ are removed before any channel statistic is
+    # computed. NOTE: the burst measures below come from network_results.json,
+    # which the analysis wrote with every channel included, so burst rate,
+    # duration and participation are NOT corrected here. That fix belongs in the
+    # analysis, before burst detection, and needs the well re-analysed.
+    keep = us[~us["artifact"]]
+    spiking = keep[keep["spikes"] > 0]
     total = int(us["spikes"].sum())
+    clean_total = int(keep["spikes"].sum())
     art_spikes = int(us.loc[us["artifact"], "spikes"].sum())
 
     nb = res["network_bursts"]["metrics"]
@@ -322,8 +337,12 @@ for w in sorted(MANIFEST["network_wells"], key=lambda x: (x["chip_id"], x["well"
         "duration_s": duration,
         "channels": int(res.get("n_units") or len(us)),
         "spiking_channels": int(len(spiking)),
-        "channels_ge_0.1Hz": int((us["mean_firing_rate_hz"] >= 0.1).sum()),
+        "channels_ge_0.1Hz": int((keep["mean_firing_rate_hz"] >= 0.1).sum()),
         "total_spikes": total,
+        "clean_spikes": clean_total,
+        "excluded_channels": int(us["artifact"].sum()),
+        "clean_channels": int(len(keep)),
+        "analysable": bool(len(keep) >= MIN_CLEAN_CHANNELS),
         "artifact_channels": int(us["artifact"].sum()),
         "artifact_spike_pct": 100.0 * art_spikes / total if total else np.nan,
         "bad_channels": bad,
@@ -358,9 +377,13 @@ for w in sorted(MANIFEST["network_wells"], key=lambda x: (x["chip_id"], x["well"
         flags.append(f"{row['nb_rate_per_min']:.0f} bursts/min — likely detecting noise fluctuations")
     # Burst metrics are unreliable when any of the above holds.
     row["burst_flag"] = bool(flags)
-    if row["artifact_spike_pct"] > 50:
-        flags.append(f"{row['artifact_spike_pct']:.0f}% of spikes on channels >{ARTIFACT_HZ:.0f} Hz "
-                     "(inflates spike counts and population rate)")
+    if row["excluded_channels"]:
+        flags.append(f"{row['excluded_channels']} electrode(s) above {ARTIFACT_HZ:.0f} Hz removed, "
+                     f"carrying {row['artifact_spike_pct']:.0f}% of raw spikes; "
+                     f"{row['clean_channels']} channels remain. Burst measures still "
+                     "include them, see the analysis-side fix.")
+    if not row["analysable"]:
+        flags.append(f"only {row['clean_channels']} channels left after electrode removal")
     row["flags"] = "; ".join(flags)
     row["artifact_dominated"] = row["artifact_spike_pct"] > 50
     net_rows.append(row)
