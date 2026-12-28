@@ -70,7 +70,27 @@ first-look report read the Bench's own results only, so they leave Nextflow runs
 | `nextflow_cpus`, `nextflow_mem_gb` | 16, 32 | postprocessing ran out of memory in a 16 GB job |
 | `nextflow_hours` | 24 | the cluster's limit |
 | `nextflow_gpu_free_gb`, `nextflow_gpu_wait_minutes` | 10, 120 | an idle 12 GB card shows a little under 12 free |
+| `nextflow_only_units` | empty (every well) | the full path of a text file of the only wells to sort, one unit id a line; anything after a `#` is skipped. See [Sorting only some wells](#sorting-only-some-wells) |
 | `nextflow_stage_args` | README_LOCAL.md's example run | `--motion skip --denoising cmr`, CUDA |
+
+## Sorting only some wells
+
+`nextflow_only_units` is not on the settings page: add it to `job.json` while
+the bench is stopped (a running bench writes its own settings over the file),
+then start it. The bench says in its log, as it starts, how many wells are
+listed. An older version of the bench does not know the setting and drops it.
+
+- An id is `<project>_<date>_<chip>_<run>_<well>`, the name of the well's
+  results folder. A MaxOne recording has no `<well>` part.
+- The list is read as each date starts, so it can change without a restart. Its
+  path cannot.
+- A list that is missing or empty stops the lane; it never means every well.
+- A date with none of its wells in the list shows as failed, with "Nothing was
+  sent". The dates after it carry on.
+- A date with some of its wells in the list ends as done. To sort the others
+  later, change the list and use **Finish the rest**.
+- Dates whose jobs were already sent keep all their wells.
+- Only this lane follows the list.
 
 ## Not settled yet
 
