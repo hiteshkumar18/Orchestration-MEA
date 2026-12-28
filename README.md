@@ -284,6 +284,11 @@ projects and the Master Sheet use MEA Orchestration. The **Progress** tab
 keeps each pipeline’s controls and output folders separate. See
 [Nextflow setup and checks](docs/NEXTFLOW.md) for the two supported towers.
 
+**Axonal tracking** (when enabled) finds the axons in AxonTracking recordings,
+only for dates someone picks. It has its own card on the Dashboard and its own
+tab, and runs on all three cluster computers. See
+[Axonal tracking](docs/AXONAL-TRACKING.md).
+
 The dashboard also shows what is running with
 progress and a time-left estimate, what needs attention (failed runs, runs that
 have gone quiet, machine problems), machine health (CPU, memory, GPU, disks,

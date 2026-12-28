@@ -295,6 +295,10 @@ Start on the **Dashboard** and choose a pipeline.
 - **Nextflow** sorts spikes in Network recordings with KiloSort
   and can take several hours per well. You’ll see this choice when the
   Pipeline Maintaining Person has enabled it.
+- **Axonal tracking** finds how far each neuron's axon reaches and how fast
+  signals travel along it. It needs AxonTracking recordings; allow up to an
+  hour per well. You’ll see this choice when the Pipeline Maintaining Person
+  has enabled it. It only runs on dates you pick.
 - **Use both pipelines** saves two sets of results. A recording with only
   an Activity scan can only use MEA Orchestration.
 
@@ -348,6 +352,11 @@ Open **Progress**. If you chose both pipelines, the same date has two lines.
 Use **Details** on the **Nextflow** line to find its results folder and reports.
 Retrying Nextflow keeps completed wells and runs only the missing ones.
 The **Reports** tab shows MEA Orchestration reports.
+
+Axonal tracking has its own tab, **Axonal tracking**: every date it was run on,
+each well's progress, and **Results** with the picture of all axons and
+the table of neurons. Lengths are minimums, and “No axon seen” does not mean
+the neuron has none.
 
 The four numbers at the top count recording dates: **Waiting**, **Analysing**,
 **Done**, **Need attention**. Below them, in this order:
