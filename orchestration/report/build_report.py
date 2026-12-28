@@ -385,7 +385,9 @@ for w in sorted(MANIFEST["network_wells"], key=lambda x: (x["chip_id"], x["well"
                      f"{row['spiking_channels']} spiking channels remain. Burst measures still "
                      "include them, see the analysis-side fix.")
     if not row["analysable"]:
-        flags.append(f"only {row['spiking_channels']} spiking channels left after electrode removal")
+        flags.append(f"{row['spiking_channels']} spiking channels"
+                     + (" after electrode removal" if row["excluded_channels"] else "")
+                     + f", below the floor of {MIN_CLEAN_CHANNELS}")
     row["flags"] = "; ".join(flags)
     row["artifact_dominated"] = row["artifact_spike_pct"] > 50
     net_rows.append(row)

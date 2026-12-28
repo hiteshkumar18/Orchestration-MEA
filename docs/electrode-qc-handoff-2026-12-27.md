@@ -1,6 +1,6 @@
 # Bad electrode QC, for Hitesh
 
-Branch `qc/bad-electrode-removal`, cut from `origin/main`. Two commits, touching
+Branch `qc/bad-electrode-removal`, cut from `origin/main`. Three commits, touching
 `orchestration/report/build_report.py`, two lines of the report skills, and
 adding `docs/electrode-qc-2026-12-27.md`. Nothing is pushed and nothing is
 deployed. The second commit corrects three things in the first after a
@@ -88,8 +88,32 @@ recordings again.
 - The file compiles.
 - Every replacement asserted a unique match, so the patch cannot have landed in
   the wrong place.
-- Not run against real wells yet. Worth rebuilding one finished project's report
-  on the branch and diffing the tables before merging.
+- **Run against real wells on 27 December, and it passes.** Old (`origin/main`
+  `d55714d`) and new (`ca695f4`) `build_report.py` ran on Stuart on the same
+  manifests for all 9 dates of `CDKL5T3_June_July2024`, output to a scratch
+  folder only. 234 wells, 233 with results, 107 clean and 126 with at least one
+  channel above 50 Hz. Channel statistics changed in all 126 and in no clean
+  well, and they match an independent recompute from the unit table. All 46
+  `nb_*` and `frag_*` columns and `total_spikes` are identical. The artifact
+  columns differ only in the 2 wells that have a channel between 50 and
+  100 Hz. `analysable` equals 25 or more spiking channels in every well, and no
+  well drops below 25 only because of the removal. The HTML builds for all 9
+  dates. Commands and counts are in
+  `project-docs/electrode-qc-patches_2026-12-27/TEST_RESULT.md` on Roy's Mac.
+- Not tested: the `make_report.py` overview and the `mea_reports` project
+  builder, which read these tables.
+
+## Two side effects to know about
+
+1. `burst_flag` turns True in 4 of the 234 wells. The existing rule flags burst
+   measures when a well has fewer than 10 spiking channels, and that count now
+   leaves out the removed electrodes.
+2. `bursty_pct` rises in wells with removed electrodes, because no removed
+   channel was marked bursty and the denominator shrank.
+
+The third commit only rewords the under-25 flag, which the test showed on 18
+clean wells with the words "after electrode removal" although nothing had been
+removed there. That wording change came after the test.
 
 ## Corrected in the second commit
 
