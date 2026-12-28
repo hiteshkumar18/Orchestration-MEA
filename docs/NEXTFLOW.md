@@ -70,6 +70,7 @@ first-look report read the Bench's own results only, so they leave Nextflow runs
 | `nextflow_cpus`, `nextflow_mem_gb` | 16, 32 | postprocessing ran out of memory in a 16 GB job |
 | `nextflow_hours` | 24 | the cluster's limit |
 | `nextflow_gpu_free_gb`, `nextflow_gpu_wait_minutes` | 10, 120 | an idle 12 GB card shows a little under 12 free |
+| `nextflow_only_units` | empty (every well) | a text file of the only wells to sort, one unit id a line (`<project>_<date>_<chip>_<run>_<well>`). Read as each date starts. A list that is missing, empty or names none of a date's wells stops that date with a message |
 | `nextflow_stage_args` | README_LOCAL.md's example run | `--motion skip --denoising cmr`, CUDA |
 
 ## Not settled yet

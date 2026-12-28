@@ -237,6 +237,11 @@ class JobConfig:
     # exhaust the 3060. Do not silently alter sorting parameters on retry.
     nextflow_ks4_params: str = "scripts/params_no_motion.json"
     nextflow_ks4_batch_size: int = 25000
+    # A text file of the only wells to sort, one unit id a line (blank lines
+    # and lines starting with # are skipped); empty sorts every well. Read as
+    # each date starts, so the list can change without a restart. A list that
+    # cannot be read stops the date: it never means every well.
+    nextflow_only_units: str = ""
     # --- Custom pipelines (recipes.py, custom_lane.py) ----------------------
     # Steps of both pipelines in one run, as a saved recipe says. Like
     # Nextflow: only for dates someone picks, on the cluster, one well per
@@ -3970,6 +3975,31 @@ class Watcher:
                 units[unit] = {"rel": str(rel), "well": well, "status": "done" if done else "waiting"}
         return units
 
+    def _only_listed_wells(self, run_dir: Path, units: dict[str, dict]) -> tuple[dict[str, dict], str]:
+        """The date's wells that nextflow_only_units names, and a line for the
+        run's log. ValueError, for people to read, when the list cannot be
+        used or names none of them."""
+        path = (self.cfg.nextflow_only_units or "").strip()
+        if not path or not units:
+            return units, ""
+        try:
+            lines = [ln.strip() for ln in Path(path).read_text(encoding="utf-8-sig").splitlines()]
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"could not read the list of wells to sort ({path}): {exc}. Nothing was sent.")
+        listed = {ln for ln in lines if ln and not ln.startswith("#")}
+        if not listed:
+            raise ValueError(f"the list of wells to sort ({path}) is empty. Nothing was sent.")
+        kept = {n: u for n, u in units.items() if n in listed}
+        # Listed for this date but not in its recordings: most likely a typo.
+        date = nextflow_lane.unit_name(self.cfg.project_of(run_dir), run_dir.name) + "_"
+        unknown = sorted(n for n in listed if n.startswith(date) and n not in units)
+        note = f"{len(kept)} of this date's {len(units)} well(s) are in the list of wells to sort ({path})."
+        if unknown:
+            note += f" Listed but not in its recordings: {', '.join(unknown)}."
+        if not kept:
+            raise ValueError(f"{note} Nothing was sent.")
+        return kept, note
+
     def _submit_nextflow_well(self, run_dir: Path, unit: str, u: dict, node: Optional[str],
                               job: str = JOB_NEXTFLOW, recipe: Optional[dict] = None) -> dict:
         """Write one well's shared folder and submit its job, to the chosen
@@ -4054,6 +4084,7 @@ class Watcher:
         e = self.state.get(key)
         recipe = e.get("recipe") if job == JOB_CUSTOM else None
         units: dict = copy.deepcopy(e.get("nf_units") or {})
+        picked = ""
         if not (adopt and units):
             problems = (cfg.custom_problems(recipe) if job == JOB_CUSTOM and recipe
                         else ["No custom pipeline was chosen for this date."] if job == JOB_CUSTOM
@@ -4064,8 +4095,12 @@ class Watcher:
             if not problems:
                 try:
                     units = self._nextflow_wells(run_dir, job, recipe)
+                    if job == JOB_NEXTFLOW:
+                        units, picked = self._only_listed_wells(run_dir, units)
                 except (OSError, KeyError) as exc:
                     problems = [f"could not list the wells of this date's recordings: {exc}"]
+                except ValueError as exc:
+                    problems = [str(exc)]
                 if not problems and not units:
                     problems = ["no Network recordings to send to the cluster"]
             if problems:
@@ -4081,7 +4116,7 @@ class Watcher:
             with open(log_path, "w") as fh:
                 fh.write(f"{what}: {len(units)} well(s), one cluster job each"
                          + (f"; {done} already analysed, kept" if done else "")
-                         + f". Results in {where}\n"
+                         + f". Results in {where}\n" + (f"{picked}\n" if picked else "")
                          + "-" * 72 + "\n")
 
         def say(line: str) -> None:
