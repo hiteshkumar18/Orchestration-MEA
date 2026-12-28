@@ -18,7 +18,7 @@ import h5py
 import _path  # noqa: F401
 from test_nextflow_lane import FAKE_NEXTFLOW
 from test_slurm import Base
-from watcher import JOB_ACTIVITY, JOB_NETWORK, JOB_NEXTFLOW, LANES
+from watcher import JOB_ACTIVITY, JOB_NETWORK, JOB_NEXTFLOW, LANES, JobConfig
 
 
 class NextflowBench(Base):
@@ -117,7 +117,7 @@ class NextflowBench(Base):
 
     def test_only_the_wells_in_the_list_are_sorted(self):
         typo = "B6J_260901_M07037_000001_well009"
-        w, d, e = self.run_with_list(f"\ufeff# picked\r\n\r\n  {self.W1} \r\n{typo}\r\nOther_260901_M1_000001_well000\r\n")
+        w, d, e = self.run_with_list(f"\ufeff# picked\r\n\r\n  {self.W1} \r\n{typo} # typo\r\nOther_260901_M1_000001_well000\r\n")
         self.assertEqual(e["status"], "done", e)
         self.assertEqual({n: u["status"] for n, u in e["nf_units"].items()}, {self.W1: "done"})
         self.assertEqual([j["name"] for j in self.jobs_sent()], ["mea-nf-" + self.W1])
@@ -134,11 +134,27 @@ class NextflowBench(Base):
                                       and self.st(w, d).get("status") == "done", 90), self.st(w, d))
         self.assertEqual([j["name"] for j in self.jobs_sent()], ["mea-nf-" + self.W1, "mea-nf-" + self.W0])
 
+    def test_the_setting_is_not_lost_without_a_word(self):
+        listed, f = self.root / "wells.txt", self.root / "job.json"
+        listed.write_text(self.W1)
+        self.cfg(nextflow_only_units=str(listed)).save(f)
+        with self.assertLogs("mea.watcher", level="INFO") as logs:
+            self.assertEqual(JobConfig.load(f).nextflow_only_units, str(listed))
+        self.assertIn("only the 1 well(s) listed in", " ".join(logs.output))
+        f.write_text(json.dumps({"nextflow_only_unit": str(listed)}))
+        with self.assertLogs("mea.watcher", level="WARNING") as logs:
+            self.assertEqual(JobConfig.load(f).nextflow_only_units, "")
+        self.assertIn("does not know: nextflow_only_unit.", " ".join(logs.output))
+
+    def test_a_list_that_cannot_be_used_is_refused_before_queueing(self):
+        for path in (str(self.root / "nowhere.txt"), ["not", "a", "path"]):
+            self.assertIn("could not read the list", " ".join(self.cfg(nextflow_only_units=path).nextflow_problems()))
+
     def refused(self, text, says):
         _, _, e = self.run_with_list(text)
         self.assertEqual(e["status"], "failed", e)
         self.assertIn(says, e["error"])
-        self.assertIn("Nothing was sent", e["error"])
+        self.assertRegex(e["error"], "^Nothing (was sent|can be sorted): ")
         self.assertEqual(self.jobs_sent(), [])
 
     def test_a_missing_list_sorts_nothing(self):

@@ -238,7 +238,7 @@ class JobConfig:
     nextflow_ks4_params: str = "scripts/params_no_motion.json"
     nextflow_ks4_batch_size: int = 25000
     # A text file of the only wells to sort, one unit id a line (blank lines
-    # and lines starting with # are skipped); empty sorts every well. Read as
+    # and anything after a # are skipped); empty sorts every well. Read as
     # each date starts, so the list can change without a restart. A list that
     # cannot be read stops the date: it never means every well.
     nextflow_only_units: str = ""
@@ -551,7 +551,17 @@ class JobConfig:
         opts.update(data.get("driver_options") or {})
         data["driver_options"] = opts
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        unknown = sorted(set(data) - known)
+        if unknown:
+            LOG.warning("%s: ignoring settings this version does not know: %s. The next save drops them.",
+                        path.name, ", ".join(unknown))
         cfg = cls(**{k: v for k, v in data.items() if k in known})
+        if cfg.nextflow_only_units:
+            try:
+                LOG.info("Nextflow sorts only the %d well(s) listed in %s",
+                         len(cfg.wells_to_sort()), cfg.nextflow_only_units)
+            except ValueError as exc:
+                LOG.warning("Nextflow sorts nothing until this is fixed: %s", exc)
 
         # Re-resolve from this machine, now.
         cfg.driver = _default_driver() or cfg.driver
@@ -592,6 +602,20 @@ class JobConfig:
         return (job in WELL_JOBS or (job == JOB_NETWORK and self.executor == "slurm")) \
             and not self.dry_run
 
+    def wells_to_sort(self) -> set[str]:
+        """The unit ids in nextflow_only_units, spelled as unit_name spells
+        them. ValueError, for people to read, when there are none to use."""
+        path = self.nextflow_only_units
+        try:
+            lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, TypeError, ValueError) as exc:
+            raise ValueError(f"could not read the list of wells to sort ({path}): {exc}")
+        listed = {nextflow_lane.unit_name(ln.split("#")[0].strip()) for ln in lines
+                  if ln.split("#")[0].strip()}
+        if not listed:
+            raise ValueError(f"the list of wells to sort ({path}) is empty")
+        return listed
+
     def nextflow_problems(self) -> list[str]:
         """Why a date cannot be given to the Nextflow lane now, if it cannot."""
         if not self.nextflow_enabled:
@@ -617,6 +641,11 @@ class JobConfig:
             errs.append("A Nextflow job can ask for at most 24 CPUs and 48 GB (one cluster computer).")
         if not 0.1 <= self.nextflow_hours <= 24:
             errs.append("The cluster allows a job at most 24 hours.")
+        if self.nextflow_only_units:
+            try:
+                self.wells_to_sort()
+            except ValueError as exc:
+                errs.append(f"Nothing can be sorted: {exc}.")
         return errs
 
     def custom_problems(self, recipe: Optional[dict] = None) -> list[str]:
@@ -1336,6 +1365,7 @@ class Watcher:
             "watch_dir": entry["path"] if entry else (str(Path(folder).parent) if folder else ""),
             "output_dir": c.output_dir,
             "nextflow_ks4_batch_size": c.nextflow_ks4_batch_size,
+            "nextflow_only_units": c.nextflow_only_units,
             "run_network": c.run_network, "run_activity": c.run_activity,
             "spike_sorting": not c.driver_options.get("skip_spikesorting"),
             "nwb_convert": c.nwb_convert, "nwb_compression": c.nwb_compression,
@@ -3979,16 +4009,10 @@ class Watcher:
         """The date's wells that nextflow_only_units names, and a line for the
         run's log. ValueError, for people to read, when the list cannot be
         used or names none of them."""
-        path = (self.cfg.nextflow_only_units or "").strip()
+        path = self.cfg.nextflow_only_units
         if not path or not units:
             return units, ""
-        try:
-            lines = [ln.strip() for ln in Path(path).read_text(encoding="utf-8-sig").splitlines()]
-        except (OSError, ValueError) as exc:
-            raise ValueError(f"could not read the list of wells to sort ({path}): {exc}. Nothing was sent.")
-        listed = {ln for ln in lines if ln and not ln.startswith("#")}
-        if not listed:
-            raise ValueError(f"the list of wells to sort ({path}) is empty. Nothing was sent.")
+        listed = self.cfg.wells_to_sort()
         kept = {n: u for n, u in units.items() if n in listed}
         # Listed for this date but not in its recordings: most likely a typo.
         date = nextflow_lane.unit_name(self.cfg.project_of(run_dir), run_dir.name) + "_"
@@ -3997,7 +4021,7 @@ class Watcher:
         if unknown:
             note += f" Listed but not in its recordings: {', '.join(unknown)}."
         if not kept:
-            raise ValueError(f"{note} Nothing was sent.")
+            raise ValueError(f"Nothing was sent: {note}")
         return kept, note
 
     def _submit_nextflow_well(self, run_dir: Path, unit: str, u: dict, node: Optional[str],

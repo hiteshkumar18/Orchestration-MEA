@@ -18,7 +18,7 @@ from test_api import call, up
 
 WORK = os.environ.get("MEA_TEST_WORK_DIR", "")
 HIDDEN = ("memory_limit_gb", "stall_minutes", "max_runtime_hours", "kill_grace_seconds",
-          "max_poll_seconds")
+          "max_poll_seconds", "nextflow_only_units")
 
 
 @unittest.skipUnless(WORK and up(), "needs MEA_TEST_WORK_DIR and a throwaway test server")
