@@ -68,9 +68,18 @@ That means two changes, not one.
 **1. In the analysis, before burst detection.** Compute the excluded set from
 the per-channel rates and drop those channels from the population rate and from
 the participation denominator. This is the change that matters, and it needs
-the affected wells re-analysed. There is already a `bad_channels.json` hook that
-`build_report.py` reads, but nothing in `MEA-Analysis` writes it, so the slot
-exists and is empty.
+the affected wells re-analysed. `build_report.py` already reads a
+`bad_channels.json` per well.
+
+The lab repository already writes that file. `BenShalomLab/MEA-Analysis` has
+detected bad channels in `mea_preprocessing.py` and written `bad_channels.json`
+since commit `b948506` of 8 September 2026, and `mea_sorting.py` carries a
+last-resort 100 Hz filter for detection-only runs. Stuart does not run that
+code. On 27 December it was running `hiteshkumar18/MEA-Analysis` at `b782cd7`,
+a lineage that forked before `b948506` and never writes the file, which is why
+the `bad_channels` column is empty in every table. So the analysis-side fix may
+be a merge of the two lineages rather than new code. That is open decision 4 in
+`Nextflow_Line_Workflow_Plan.md`, which pipeline code the cluster runs.
 
 **2. In the report, as a cross-check.** Keep the flag, but report it as
 "n channels excluded" rather than condemning the well, and compute the channel
@@ -111,7 +120,9 @@ that the raw spike count was dominated by electrodes now removed.
 Of 820 artifact dominated Network recordings in the organoid corpus, the median
 has 105 active channels of which 4 are above threshold, and those 4 carry 97.5
 per cent of the spikes. Dropping them leaves 93 channels. 532 of the 820 keep at
-least 25 clean channels, and 400 of them have under 5 per cent of channels bad
+least 25 clean channels, counting only channels that spike (counting silent
+rows of `unit_stats.csv` as well would give 654, which is not the floor the
+code uses), and 400 of them have under 5 per cent of channels bad
 and keep 315.
 
 For comparison, recordings that pass today have a median of 140 active channels
