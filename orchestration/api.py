@@ -483,6 +483,7 @@ def api_get_config():
         "nwb_python": cfg.nwb_python,
         "nwb_compression": cfg.nwb_compression,
         **{k: getattr(cfg, k) for k in CLUSTER_FIELDS + BACKFILL_FIELDS + NEXTFLOW_FIELDS},
+        "nextflow_only_units": cfg.nextflow_only_units,
         "nextflow_problems": cfg.nextflow_problems() if cfg.nextflow_enabled else [],
         "custom_problems": cfg.custom_problems() if cfg.custom_enabled else [],
         "axon_problems": cfg.axon_problems() if cfg.axon_enabled else [],

@@ -18,7 +18,7 @@ import h5py
 import _path  # noqa: F401
 from test_nextflow_lane import FAKE_NEXTFLOW
 from test_slurm import Base
-from watcher import JOB_ACTIVITY, JOB_NETWORK, JOB_NEXTFLOW, LANES
+from watcher import JOB_ACTIVITY, JOB_NETWORK, JOB_NEXTFLOW, LANES, JobConfig
 
 
 class NextflowBench(Base):
@@ -102,6 +102,69 @@ class NextflowBench(Base):
         self.assertEqual([(j["gpu"], j["cpus"], j["mem"], j["minutes"]) for j in jobs],
                          [(True, 16, 32 * 1024, 24 * 60)] * 2)
         self.assertEqual(sorted(j["name"] for j in jobs), ["mea-nf-" + self.W0, "mea-nf-" + self.W1])
+
+    def run_with_list(self, text, **kw):
+        """One date of two wells with this list of wells to sort (None: no such file)."""
+        d = self.project("B6J", ["260901"]) / "260901"
+        listed = self.root / "wells.txt"
+        if text is not None:
+            listed.write_text(text, encoding="utf-8")
+        w = self.make(nextflow_only_units=str(listed), **kw)
+        w.queue_folders([str(d)], lane="nextflow")
+        self.assertTrue(self.wait_for(lambda: self.st(w, d).get("status") in ("done", "failed"), 90),
+                        self.st(w, d))
+        return w, d, self.st(w, d)
+
+    def test_only_the_wells_in_the_list_are_sorted(self):
+        typo = "B6J_260901_M07037_000001_well009"
+        w, d, e = self.run_with_list(f"\ufeff# picked\r\n\r\n  {self.W1} \r\n{typo} # typo\r\nOther_260901_M1_000001_well000\r\n")
+        self.assertEqual(e["status"], "done", e)
+        self.assertEqual({n: u["status"] for n, u in e["nf_units"].items()}, {self.W1: "done"})
+        self.assertEqual([j["name"] for j in self.jobs_sent()], ["mea-nf-" + self.W1])
+        log = Path(e["log"]).read_text()
+        self.assertIn("1 of this date's 2 well(s) are in the list", log)
+        self.assertIn(f"Listed but not in its recordings: {typo}.", log)
+        self.assertNotIn("Other_260901", log)
+
+    def test_the_list_is_read_again_for_each_run(self):
+        w, d, e = self.run_with_list(self.W1)
+        (self.root / "wells.txt").write_text(f"{self.W0}\n{self.W1}\n")
+        w.queue_folders([str(d)], lane="nextflow", rerun=True)
+        self.assertTrue(self.wait_for(lambda: len(self.st(w, d).get("nf_units") or {}) == 2
+                                      and self.st(w, d).get("status") == "done", 90), self.st(w, d))
+        self.assertEqual([j["name"] for j in self.jobs_sent()], ["mea-nf-" + self.W1, "mea-nf-" + self.W0])
+
+    def test_the_setting_is_not_lost_without_a_word(self):
+        listed, f = self.root / "wells.txt", self.root / "job.json"
+        listed.write_text(self.W1)
+        self.cfg(nextflow_only_units=str(listed)).save(f)
+        with self.assertLogs("mea.watcher", level="INFO") as logs:
+            self.assertEqual(JobConfig.load(f).nextflow_only_units, str(listed))
+        self.assertIn("only the 1 well(s) listed in", " ".join(logs.output))
+        f.write_text(json.dumps({"nextflow_only_unit": str(listed)}))
+        with self.assertLogs("mea.watcher", level="WARNING") as logs:
+            self.assertEqual(JobConfig.load(f).nextflow_only_units, "")
+        self.assertIn("does not know: nextflow_only_unit.", " ".join(logs.output))
+
+    def test_a_list_that_cannot_be_used_is_refused_before_queueing(self):
+        for path in (str(self.root / "nowhere.txt"), ["not", "a", "path"]):
+            self.assertIn("could not read the list", " ".join(self.cfg(nextflow_only_units=path).nextflow_problems()))
+
+    def refused(self, text, says):
+        _, _, e = self.run_with_list(text)
+        self.assertEqual(e["status"], "failed", e)
+        self.assertIn(says, e["error"])
+        self.assertRegex(e["error"], "^Nothing (was sent|can be sorted): ")
+        self.assertEqual(self.jobs_sent(), [])
+
+    def test_a_missing_list_sorts_nothing(self):
+        self.refused(None, "could not read the list of wells to sort")
+
+    def test_an_empty_list_sorts_nothing(self):
+        self.refused("# none yet\n\n", "is empty")
+
+    def test_a_date_with_no_well_in_the_list_sorts_nothing(self):
+        self.refused("Other_260901_M1_000001_well000\n", "0 of this date's 2 well(s)")
 
     def test_its_wells_go_to_the_computers_listed_one_on_each(self):
         d = self.project("B6J", ["260901"]) / "260901"
