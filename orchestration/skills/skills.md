@@ -153,7 +153,7 @@ and peaks appear below it.
 
 **Noisy channels.** In detection-only mode a few channels often fire at
 hundreds to thousands of Hz for the whole recording — not neuronal. Count
-channels with a mean rate above **50 Hz** per well and the share of the well's
+channels with a mean rate above **100 Hz** per well and the share of the well's
 spikes they carry (spike counts per channel from `spike_times.npy`,
 `np.load(..., allow_pickle=True).item()`, a dict channel → spike times in s).
 They inflate total spikes, `spike_count_per_burst` and population firing rates;

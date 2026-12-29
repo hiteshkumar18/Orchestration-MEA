@@ -44,14 +44,14 @@ TABLES.mkdir(exist_ok=True)
 MANIFEST = json.loads((_args.manifest or (HANDOFF / "MANIFEST.json")).read_text())
 SOURCES: dict[str, set[str]] = {"network": set(), "activity": set()}
 
-ARTIFACT_HZ = 50.0           # electrode QC: a channel whose mean rate over the
-                             # whole recording exceeds this is not biological.
-                             # Channel rates are bimodal: the biological mode dies
-                             # away by 30 Hz, only 0.09% of channels fall between
-                             # 30 and 100 Hz, and a second mode sits above 100 Hz,
-                             # mostly above 1000 Hz. Any cut in 30 to 100 Hz gives
-                             # the same answer. See
-                             # project-docs/Electrode_QC_Proposal_2026-12-27.md
+ARTIFACT_HZ = 100.0          # electrode QC: a channel whose mean rate over the
+                             # whole recording exceeds this is removed from the
+                             # channel statistics. In organoid recordings rates are
+                             # bimodal with an almost empty band from 30 to 100 Hz,
+                             # so 50 and 100 give the same answer there. Kept at 100
+                             # because KCNT1 mouse cultures have channels between 50
+                             # and 100 Hz that look like real activity. See
+                             # docs/electrode-qc-2026-12-27.md
 MIN_CLEAN_CHANNELS = 25      # fewer SPIKING channels than this after electrode
                              # removal leaves too little to analyse. Silent
                              # channels do not count towards the floor.

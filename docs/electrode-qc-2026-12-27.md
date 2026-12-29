@@ -136,3 +136,10 @@ Nineteen dates are queued through this pipeline as of this evening. Changing
 after the queue drains, then rebuild the reports, which does not need the
 recordings again. The analysis-side change does need re-analysis, so it should
 be planned as its own pass.
+
+## Decision after review, 28 December
+
+The limit stays at 100 Hz. The recommendation of 50 Hz above holds for the
+organoid recordings it was measured on, where either value gives the same
+answer. KCNT1 mouse cultures have channels between 50 and 100 Hz that look
+like real activity, and one limit has to serve every culture type.

@@ -171,7 +171,7 @@ Make the standard report first, then add to it — never change it.
 * **Burst metrics can be unreliable** in a well with no bursts, fewer than 10
   spiking channels, or more than 60 bursts per minute (the detector is reacting
   to noise). The report flags these wells and leaves them out of pooled plots.
-* **Noisy channels** (average above 50 Hz) inflate spike counts and population
+* **Noisy channels** (average above 100 Hz) inflate spike counts and population
   rates. The report removes them from the channel statistics. The burst measures
   still include them and are unreliable in wells they dominate.
 * **Wells without results** are explained in the QC table: *not in the recording

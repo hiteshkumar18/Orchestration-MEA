@@ -1,6 +1,6 @@
 # Bad electrode QC, for Hitesh
 
-Branch `qc/bad-electrode-removal`, cut from `origin/main`. Three commits, touching
+Branch `qc/bad-electrode-removal`, cut from `origin/main`. Four commits, touching
 `orchestration/report/build_report.py`, two lines of the report skills, and
 adding `docs/electrode-qc-2026-12-27.md`. Nothing is pushed and nothing is
 deployed. The second commit corrects three things in the first after a
@@ -25,7 +25,8 @@ hundred. Full tables in the docs file.
 
 ## What the commit does
 
-- `ARTIFACT_HZ` 100.0 to 50.0, with the evidence in a comment.
+- `ARTIFACT_HZ` stays at 100.0. The first three commits moved it to 50.0; the
+  fourth put it back after review, see the end of this note.
 - Adds `MIN_CLEAN_CHANNELS = 25`.
 - Channel statistics (`spiking_channels`, `channels_ge_0.1Hz`, `fr_median_hz`,
   the quartiles) now come from the surviving electrodes rather than all of them.
@@ -130,3 +131,14 @@ removed there. That wording change came after the test.
    burst detection was "much less affected". All three are fixed, in
    `build_report.py` and in the two report skill files, which also named the old
    100 Hz threshold.
+
+## After review, 28 December
+
+Hitesh asked for the limit to go back to 100 Hz before merging. At 50 Hz the
+report removes many channels in KCNT1 mouse cultures that look like real
+activity. The organoid evidence does not argue against that: there the band
+from 30 to 100 Hz is almost empty, and in the real-well test only 2 of 5,516
+removed channels sat between 50 and 100 Hz, in 2 of 234 wells. The fourth
+commit sets `ARTIFACT_HZ` back to 100.0 in `build_report.py` and in the two
+report skill files. Everything else in the branch is unchanged. The test
+above ran at 50 Hz and was not repeated at 100.
