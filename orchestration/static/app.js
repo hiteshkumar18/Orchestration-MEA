@@ -980,7 +980,8 @@ function Line({
   const nf = f.jobs.find(j => j.job === "nextflow"),
     cp = f.jobs.find(j => j.job === "custom"),
     ax = f.jobs.find(j => j.job === "axon");
-  const well = nf || cp || ax;
+  const so = f.jobs.filter(j => isSorter(j.job));
+  const well = nf || cp || ax || so.find(j => j.status === "failed" || j.status === "running") || so[0];
   const note = well ? plainNote(well) : net ? plainNote(net) : null;
   const busy = st === "running";
   const waiting = f.jobs.filter(j => j.line_position);
@@ -1021,7 +1022,7 @@ function Line({
     className: "hint-s who"
   }, startedBy(net || scan || well), net && scan && scan.started_by && scan.started_by !== net.started_by ? ` · activity scan ${startedBy(scan)}` : ""), React.createElement("div", {
     className: "lanes"
-  }, !well && React.createElement("strong", null, "MEA Orchestration"), [["Network", net], ["Activity scan", scan], ["Nextflow", nf], [pipelineName("custom", null, cp?.recipe), cp], ["Axonal tracking", ax]].filter(x => x[1]).map(([n, j]) => {
+  }, !well && React.createElement("strong", null, "MEA Orchestration"), [["Network", net], ["Activity scan", scan], ["Nextflow", nf], [pipelineName("custom", null, cp?.recipe), cp], ["Axonal tracking", ax], ...so.map(j => [jobName(j.job), j])].filter(x => x[1]).map(([n, j]) => {
     const x = jobInfo(j.status);
     return React.createElement("span", {
       className: "lane",
@@ -1052,7 +1053,7 @@ function Line({
     s: 14
   }), " Wells"), (net?.log || scan?.log || well?.log) && React.createElement("button", {
     className: "btn sm",
-    onClick: () => onLog(f)
+    onClick: () => onLog(f, so.length ? well : null)
   }, React.createElement(Lines, {
     s: 14
   }), " Log"), (net?.run_id || scan?.run_id || well?.run_id) && React.createElement("button", {
@@ -1110,7 +1111,7 @@ function Computers({
   })));
   const net = running.filter(x => x.j.job === "network"),
     scans = running.filter(x => x.j.job === "activity");
-  running.filter(x => x.j.job === "nextflow" || x.j.job === "axon").forEach(({
+  running.filter(x => x.j.job === "nextflow" || x.j.job === "axon" || isSorter(x.j.job)).forEach(({
     f,
     j
   }) => {
@@ -1204,7 +1205,7 @@ function Computers({
         className: "mach-d"
       }, label(f)), React.createElement("div", {
         className: "hint-s"
-      }, pipelineName(laneOf(f), f)), React.createElement("div", {
+      }, isSorter(j.job) ? jobName(j.job) : pipelineName(laneOf(f), f)), React.createElement("div", {
         className: "mach-p"
       }, prettyProject(f.project)), React.createElement("div", {
         className: "hint-s"
@@ -1212,7 +1213,7 @@ function Computers({
         className: "hint-s"
       }, s.complete, " of ", s.wells, " wells finished so far"), j.log && React.createElement("button", {
         className: "btn ghost sm",
-        onClick: () => onLog(f)
+        onClick: () => onLog(f, j)
       }, React.createElement(Lines, {
         s: 13
       }), " Log"));
@@ -1244,15 +1245,15 @@ function Progress({
   host,
   limits
 }) {
-  const ownRow = j => j === "nextflow" || j === "axon" ? j : "";
-  folders = folders.flatMap(f => ["", "nextflow", "axon"].map(row => ({
+  const ownRow = j => j === "nextflow" || j === "axon" ? j : isSorter(j) || j === "sorters" ? "sorters" : "";
+  folders = folders.flatMap(f => ["", "nextflow", "axon", "sorters"].map(row => ({
     ...f,
     jobs: f.jobs.filter(j => ownRow(j.job) === row)
   })).filter(row => row.jobs.length));
   const dateCount = rows => new Set(rows.map(f => f.folder)).size;
   const now = folders.filter(f => folderState(f.jobs) === "running");
   const next = folders.filter(f => folderState(f.jobs) === "dispatched").sort((a, b) => placeInLine(a) - placeInLine(b));
-  const turn = f => ownRow(laneOf(f)) && now.some(x => laneOf(x) === laneOf(f));
+  const turn = f => ownRow(laneOf(f)) && now.some(x => ownRow(laneOf(x)) === ownRow(laneOf(f)));
   const byProj = {};
   folders.filter(f => !now.includes(f) && !next.includes(f)).forEach(f => {
     (byProj[f.project] = byProj[f.project] || []).push(f);
@@ -1368,9 +1369,18 @@ const pipelineName = (lane, f, recipe) => lane === "custom" ? `Custom pipeline �
   standard: "MEA Orchestration",
   nextflow: "Nextflow",
   both: "MEA Orchestration + Nextflow",
-  axon: "Axonal tracking"
+  axon: "Axonal tracking",
+  kilosort: "Spike sorting with Kilosort",
+  lupin: "Spike sorting with Lupin",
+  sorters: "Spike sorting with Kilosort and Lupin"
 }[lane];
-const laneOf = f => f.jobs.length && f.jobs.every(j => j.job === "custom") ? "custom" : ["nextflow", "axon"].includes(f.jobs[0]?.job) ? f.jobs[0].job : "standard";
+const SORTER = {
+    kilosort: "Kilosort",
+    lupin: "Lupin"
+  },
+  isSorter = j => j in SORTER;
+const laneOf = f => f.jobs.length && f.jobs.every(j => j.job === "custom") ? "custom" : ["nextflow", "axon"].includes(f.jobs[0]?.job) ? f.jobs[0].job : f.jobs.length && f.jobs.every(j => isSorter(j.job)) ? f.jobs.length > 1 ? "sorters" : f.jobs[0].job : "standard";
+const sortChoices = cfg => cfg.driver_options?.skip_spikesorting === false ? [["standard", "Kilosort", "Standard, as set in Settings"], ["lupin", "Lupin", "Results in their own folder"], ["sorters", "Both, to compare", "Side by side, in their own folder"]] : [["standard", "Spike detection only", "As set in Settings"], ["kilosort", "Kilosort", "The lab’s usual sorter"], ["lupin", "Lupin", "Kept more neurons in the lab’s tests"], ["sorters", "Both, to compare", "Side by side, well by well"]];
 function AddRecordings({
   projects,
   cfg,
@@ -1388,7 +1398,7 @@ function AddRecordings({
   const [sel, setSel] = useState({});
   const [again, setAgain] = useState(false);
   const [prio, setPrio] = useState(false);
-  const [pick, setPick] = useState(() => initialLane?.startsWith("recipe:") ? cfg.custom_enabled ? initialLane : "standard" : initialLane === "axon" ? cfg.axon_enabled ? "axon" : "standard" : cfg.nextflow_enabled ? initialLane : "standard");
+  const [pick, setPick] = useState(() => initialLane?.startsWith("recipe:") ? cfg.custom_enabled ? initialLane : "standard" : initialLane === "axon" ? cfg.axon_enabled ? "axon" : "standard" : isSorter(initialLane) || initialLane === "sorters" ? cfg.sorting_enabled ? initialLane : "standard" : cfg.nextflow_enabled ? initialLane : "standard");
   const lane = pick.startsWith("recipe:") ? "custom" : pick,
     recipeId = lane === "custom" ? pick.slice(7) : null;
   const nfOn = !!cfg?.nextflow_enabled,
@@ -1397,6 +1407,9 @@ function AddRecordings({
     cpBad = (cfg?.custom_problems || []).join(" ");
   const axOn = !!cfg?.axon_enabled,
     axBad = (cfg?.axon_problems || []).join(" ");
+  const soOn = !!cfg?.sorting_enabled,
+    soBad = (cfg?.sorting_problems || []).join(" ");
+  const sorts = isSorter(lane) || lane === "sorters";
   const [saved, setSaved] = useState([]);
   useEffect(() => {
     if (cpOn) api("/api/recipes").then(d => setSaved(d.recipes || [])).catch(() => {});
@@ -1499,13 +1512,13 @@ function AddRecordings({
   const chosenDone = chosen.filter(done).length;
   const eligible = p => !info[p] || info[p].jobs?.length > 0;
   const fresh = (entries || []).filter(x => eligible(x.path) && !done(x.path) && x.finished !== false);
-  const unavailable = lane === "custom" ? !cpOn || !!cpBad || !recipe : lane === "axon" ? !axOn || !!axBad : lane !== "standard" && (!nfOn || !!nfBad);
+  const unavailable = lane === "custom" ? !cpOn || !!cpBad || !recipe : lane === "axon" ? !axOn || !!axBad : sorts ? !soOn || !!soBad : lane !== "standard" && (!nfOn || !!nfBad);
   const go = async () => {
     if (unavailable || checking || busy) return;
     if (chosenDone && again && !(await ask({
       title: "Analyse again?",
       ok: "Analyse again",
-      body: `${chosenDone} of these dates were already analysed. ${lane === "nextflow" ? "Nextflow keeps finished wells." : lane === "custom" ? "Wells with complete results of this pipeline are kept." : lane === "axon" ? "Axonal tracking keeps finished wells." : "This can replace MEA Orchestration results."}\n\n` + chosen.filter(done).map(p => `${prettyDate(p.split("/").pop()).big} ${prettyDate(p.split("/").pop()).year}\n` + prevLines(p).map(l => "  • " + l).join("\n")).join("\n\n")
+      body: `${chosenDone} of these dates were already analysed. ${lane === "nextflow" ? "Nextflow keeps finished wells." : lane === "custom" ? "Wells with complete results of this pipeline are kept." : lane === "axon" ? "Axonal tracking keeps finished wells." : sorts ? "Wells that are already sorted are kept." : "This can replace MEA Orchestration results."}\n\n` + chosen.filter(done).map(p => `${prettyDate(p.split("/").pop()).big} ${prettyDate(p.split("/").pop()).year}\n` + prevLines(p).map(l => "  • " + l).join("\n")).join("\n\n")
     }))) return;
     setBusy(true);
     try {
@@ -1523,7 +1536,7 @@ function AddRecordings({
       const sk = r.skipped || [];
       const nf = r.queued.some(q => q.job === "nextflow"),
         own = r.queued.some(q => q.job !== "nextflow");
-      toast(`${n} date${n === 1 ? "" : "s"} added` + (prio ? " as priority" : "") + " for " + (lane === "custom" ? pipelineName("custom", null, recipe) : lane === "axon" ? pipelineName("axon") : pipelineName(nf ? own ? "both" : "nextflow" : "standard")), (prio ? "They go ahead of every regular date still waiting. " : "They will be analysed in order. ") + "Follow them under Progress." + (sk.length ? `\n\nNot added:\n` + sk.map(x => `${x.path.split("/").pop()} ${x.job ? jobName(x.job) : ""} — ${x.reason}`).join("\n") : ""));
+      toast(`${n} date${n === 1 ? "" : "s"} added` + (prio ? " as priority" : "") + " for " + (lane === "custom" ? pipelineName("custom", null, recipe) : lane === "axon" || sorts ? pipelineName(lane).replace(/^S/, "s") : pipelineName(nf ? own ? "both" : "nextflow" : "standard")), (prio ? "They go ahead of every regular date still waiting. " : "They will be analysed in order. ") + "Follow them under Progress." + (sk.length ? `\n\nNot added:\n` + sk.map(x => `${x.path.split("/").pop()} ${x.job ? jobName(x.job) : ""} — ${x.reason}`).join("\n") : ""));
       setSel({});
       setPrio(false);
       onQueued();
@@ -1548,7 +1561,7 @@ function AddRecordings({
   }, "Pipeline", React.createElement("select", {
     className: "sel",
     "aria-label": "Pipeline",
-    value: pick,
+    value: sorts ? "standard" : pick,
     disabled: busy,
     onChange: e => {
       if (e.target.value === "build") {
@@ -1581,13 +1594,34 @@ function AddRecordings({
     value: "build"
   }, "Build a new pipeline\u2026")))) : React.createElement("b", null, "MEA Orchestration"), React.createElement("span", {
     className: "hint"
-  }, lane === "standard" ? "Network analysis and activity scans follow the lab settings." : lane === "nextflow" ? "Sort spikes in Network recordings with KiloSort. Allow several hours per well." : lane === "custom" ? recipe ? `${recipe.summary}. One cluster job per well; results in their own folder.` : "" : lane === "axon" ? "Follow each neuron’s axon in AxonTracking recordings. Allow up to two hours per well." : "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."), nfOn && nfBad && lane !== "custom" && lane !== "axon" && React.createElement("span", {
+  }, sorts ? "Sort the spikes of Network recordings into neurons. The activity scan is not run." : lane === "standard" ? "Network analysis and activity scans follow the lab settings." : lane === "nextflow" ? "Sort spikes in Network recordings with KiloSort. Allow several hours per well." : lane === "custom" ? recipe ? `${recipe.summary}. One cluster job per well; results in their own folder.` : "" : lane === "axon" ? "Follow each neuron’s axon in AxonTracking recordings. Allow up to two hours per well." : "MEA Orchestration and Nextflow save their results separately. Nextflow needs a Network recording."), nfOn && nfBad && lane !== "custom" && lane !== "axon" && !sorts && React.createElement("span", {
     role: "status"
   }, "Nextflow is unavailable. ", nfBad), axOn && axBad && React.createElement("span", {
     role: "status"
   }, "Axonal tracking is unavailable. ", axBad), lane === "custom" && cpBad && React.createElement("span", {
     role: "status"
-  }, "Custom pipelines are unavailable. ", cpBad)), React.createElement("div", {
+  }, "Custom pipelines are unavailable. ", cpBad), soOn && (lane === "standard" || sorts) && React.createElement("div", {
+    className: "sortpick",
+    role: "radiogroup",
+    "aria-label": "Spike sorting"
+  }, React.createElement("span", {
+    className: "sortpick-l"
+  }, "Spike sorting"), sortChoices(cfg).map(([k, l, h]) => React.createElement("label", {
+    key: k,
+    className: "sortopt" + (pick === k ? " on" : "")
+  }, React.createElement("input", {
+    type: "radio",
+    name: "sorter",
+    value: k,
+    checked: pick === k,
+    disabled: busy || k !== "standard" && !!soBad,
+    onChange: () => {
+      setPick(k);
+      setAgain(false);
+    }
+  }), React.createElement("span", null, React.createElement("b", null, l), React.createElement("small", null, h)))), soBad && React.createElement("span", {
+    role: "status"
+  }, "The choice of sorter is unavailable. ", soBad))), React.createElement("div", {
     className: "card",
     style: {
       marginBottom: 18
@@ -1768,7 +1802,7 @@ function AddRecordings({
     type: "checkbox",
     checked: again,
     onChange: e => setAgain(e.target.checked)
-  }), lane === "nextflow" || lane === "custom" || lane === "axon" ? "Check for missing wells again. Finished wells are kept." : "Run MEA Orchestration again for completed dates"))), React.createElement("b", null, pipelineName(lane, null, recipe)), React.createElement("label", {
+  }), lane === "nextflow" || lane === "custom" || lane === "axon" || sorts ? "Check for missing wells again. Finished wells are kept." : "Run MEA Orchestration again for completed dates"))), React.createElement("b", null, pipelineName(lane, null, recipe)), React.createElement("label", {
     className: "prio-pick",
     title: "Priority dates are analysed before every regular date still waiting. Nothing already running is stopped."
   }, React.createElement("input", {
@@ -3207,7 +3241,53 @@ function ClusterSettings({
     icon: React.createElement(Alert, {
       s: 17
     })
-  }, cfg.axon_problems.join(" "))))))));
+  }, cfg.axon_problems.join(" ")))), "sorting_enabled" in cfg && React.createElement("div", {
+    style: {
+      marginTop: 22
+    }
+  }, React.createElement(Switch, {
+    id: "so",
+    checked: !!cfg.sorting_enabled,
+    onChange: v => setT("sorting_enabled", v),
+    label: "Offer a choice of spike sorter for dates added by hand",
+    hint: "Kilosort, Lupin, or both to compare, under Add recordings. It only runs on dates someone picks, and never replaces the usual results."
+  }), cfg.sorting_enabled && React.createElement("div", {
+    className: "row2",
+    style: {
+      marginTop: 10
+    }
+  }, React.createElement("div", {
+    className: "f"
+  }, React.createElement("label", {
+    className: "f-l",
+    htmlFor: "cl-soout"
+  }, "Spike sorting results folder"), React.createElement("input", {
+    id: "cl-soout",
+    className: "inp mono",
+    value: cfg.sorting_output_dir || "",
+    onChange: e => setT("sorting_output_dir", e.target.value)
+  }), React.createElement("span", {
+    className: "hint-s"
+  }, "One folder for Kilosort and one for Lupin; in each, <project>/<date>."))), cfg.sorting_enabled && React.createElement("div", {
+    style: {
+      marginTop: 10
+    }
+  }, React.createElement(Switch, {
+    id: "sodup",
+    checked: Number(cfg.kilosort_dup_fix_ms) > 0,
+    onChange: v => setT("kilosort_dup_fix_ms", v ? 0.3 : 0),
+    label: "Remove spikes Kilosort counted twice",
+    hint: "Kilosort sometimes lists one spike twice, and the quality check then turns good neurons away. Used only for dates sorted with this choice. Dates already sorted are sorted again when they are added again."
+  })), cfg.sorting_enabled && (cfg.sorting_problems || []).length > 0 && React.createElement("div", {
+    style: {
+      marginTop: 10
+    }
+  }, React.createElement(Callout, {
+    kind: "amber",
+    icon: React.createElement(Alert, {
+      s: 17
+    })
+  }, cfg.sorting_problems.join(" "))))))));
 }
 function OldProjectsSettings({
   cfg,
@@ -3780,8 +3860,8 @@ const RUN_SAY = {
   detected: ["Found (test mode)", "wait"]
 };
 const runSay = st => RUN_SAY[st] || [st || "—", "wait"];
-const jobName = j => j === "nextflow" ? "Nextflow" : j === "custom" ? "Custom pipeline" : j === "axon" ? "Axonal tracking" : "MEA Orchestration · " + (j === "activity" ? "Activity scan" : "Network analysis");
-const WELL_JOBS = ["nextflow", "axon"];
+const jobName = j => j === "nextflow" ? "Nextflow" : j === "custom" ? "Custom pipeline" : j === "axon" ? "Axonal tracking" : isSorter(j) ? `Spike sorting · ${SORTER[j]}` : "MEA Orchestration · " + (j === "activity" ? "Activity scan" : "Network analysis");
+const WELL_JOBS = ["nextflow", "axon", "kilosort", "lupin"];
 const HEARTBEAT = /^running .+ · last log output .+ ago$/;
 const goRun = id => {
   if (id) location.hash = "run/" + id;
@@ -4034,7 +4114,7 @@ function HistoryTable({
     "aria-label": "Analysis"
   }, React.createElement("option", {
     value: ""
-  }, "All analyses"), ["network", "activity", "nextflow", "axon"].map(j => React.createElement("option", {
+  }, "All analyses"), ["network", "activity", ...WELL_JOBS].map(j => React.createElement("option", {
     key: j,
     value: j
   }, jobName(j)))), React.createElement("select", {
@@ -5279,6 +5359,389 @@ function AxonResults({
     }
   }, r.folder)))));
 }
+const TURNED = {
+  "Low Presence": "Silent for part of the recording",
+  "High Contam": "Mixed with another neuron",
+  "Low FR": "Too few spikes",
+  "Low Amp": "Signal too small",
+  "Duplicate": "The same neuron twice",
+  "Repeat": "Repeats a neuron next to it"
+};
+const sortedBy = (w, s) => {
+  const r = w.sorters[s]?.result;
+  return r && !r.skipped ? r : null;
+};
+const sum = (ws, s, k) => {
+  const r = ws.map(w => w.sorters[s]?.result).filter(Boolean);
+  return r.length ? r.reduce((a, b) => a + (b[k] || 0), 0) : null;
+};
+const keptOf = (kept, found) => found == null ? "–" : React.createElement(React.Fragment, null, React.createElement("b", null, count(kept)), " ", React.createElement("span", {
+  className: "hint-s"
+}, "of ", count(found)));
+function Sorting({
+  user,
+  cfg,
+  toast,
+  ask,
+  goAdd,
+  goProgress
+}) {
+  const [d, setD] = useState(null);
+  const [open, setOpen] = useState({});
+  const [seen, setSeen] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => {
+    if (!document.hidden) api("/api/sorting").then(setD).catch(e => setD(x => x || {
+      error: e.message,
+      dates: []
+    }));
+  }, []);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, [load]);
+  if (!d) return React.createElement("div", {
+    className: "skel",
+    style: {
+      height: 240
+    }
+  });
+  const at = seen && d.dates.find(x => x.folder === seen.folder);
+  if (at) return React.createElement(SortedWell, {
+    d: at,
+    unit: seen.unit,
+    pick: unit => setSeen({
+      folder: at.folder,
+      unit
+    }),
+    onBack: () => setSeen(null)
+  });
+  const act = async (fn, ...say) => {
+    setBusy(true);
+    try {
+      await fn();
+      toast(...say);
+      load();
+    } catch (e) {
+      toast("Could not do that", e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const label = x => {
+    const dt = prettyDate(x.date);
+    return `${dt.big} ${dt.year}`.trim();
+  };
+  const runs = x => Object.entries(x.runs);
+  const state = x => folderState(runs(x).map(([, r]) => r));
+  const laneFor = js => js.length > 1 ? "sorters" : js[0];
+  const again = (x, js) => act(() => api("/api/queue", {
+    method: "POST",
+    body: JSON.stringify({
+      folders: [x.folder],
+      lane: laneFor(js),
+      rerun: true
+    })
+  }), `${label(x)} is back in line`, "Finished wells are kept; only the others run.");
+  const remove = async x => {
+    if (!(await ask({
+      title: `Remove ${label(x)}?`,
+      ok: "Remove",
+      body: runs(x).some(([, r]) => r.status === "done") ? "The sorter that has not finished is taken off this date. The finished one stays here with its results. Nothing is deleted." : "It is taken off this list and will not be sorted. Nothing is deleted. You can add it again under Add recordings."
+    }))) return;
+    act(async () => {
+      for (const [, r] of runs(x)) if (r.status !== "done") await api("/api/sorting/remove", {
+        method: "POST",
+        body: JSON.stringify({
+          path: r.path
+        })
+      });
+    }, `${label(x)} removed`, "Nothing was deleted.");
+  };
+  const off = !cfg.sorting_enabled,
+    bad = (d.problems || []).join(" ");
+  const now = d.dates.filter(x => state(x) === "running"),
+    dates = k => `${k} date${k === 1 ? "" : "s"}`;
+  const inLine = d.dates.filter(x => state(x) === "dispatched").length;
+  const date = x => {
+    const dt = prettyDate(x.date);
+    return React.createElement(React.Fragment, null, React.createElement("b", null, dt.big), " ", React.createElement("span", {
+      className: "hint-s"
+    }, dt.year));
+  };
+  const wellsDone = (x, s) => x.wells.filter(w => w.sorters[s]?.status === "done").length;
+  return React.createElement("div", {
+    className: "rise"
+  }, React.createElement("div", {
+    className: "slots"
+  }, React.createElement("span", {
+    className: "dot " + (now.length ? "run" : off || bad ? "wait" : "ok")
+  }), "Spike sorting \xB7 ", now.length ? `Analysing ${dates(now.length)}` : off ? "Off. Turn it on in Settings → Where analyses run." : inLine ? `${dates(inLine)} waiting` : "Nothing is being analysed", React.createElement("span", {
+    style: {
+      marginLeft: "auto",
+      display: "flex",
+      gap: 8
+    }
+  }, now.length > 0 && React.createElement("button", {
+    className: "btn",
+    onClick: goProgress
+  }, "View progress"), React.createElement("button", {
+    className: "btn ink",
+    disabled: off || !!bad,
+    onClick: goAdd
+  }, "Choose dates"))), d.error && React.createElement("div", {
+    style: {
+      marginBottom: 18
+    }
+  }, React.createElement(Callout, {
+    kind: "red",
+    icon: React.createElement(Alert, {
+      s: 17
+    })
+  }, d.error)), bad && React.createElement("div", {
+    style: {
+      marginBottom: 18
+    }
+  }, React.createElement(Callout, {
+    kind: "amber",
+    icon: React.createElement(Alert, {
+      s: 17
+    })
+  }, bad)), React.createElement("div", {
+    className: "note"
+  }, React.createElement("b", null, "Neurons kept"), " passed the lab\u2019s quality check. The check is the same for both sorters, with one more rule for Lupin: a unit that only repeats a neuron next to it is turned away. Dates here were sorted because someone chose a sorter; the usual results are not changed."), d.dates.length === 0 ? React.createElement("div", {
+    className: "ledger"
+  }, React.createElement("div", {
+    className: "empty"
+  }, React.createElement("div", {
+    className: "empty-t"
+  }, "No date has been sorted yet"), React.createElement("div", {
+    className: "empty-d"
+  }, "Under Add recordings, choose Kilosort, Lupin, or both to compare."))) : React.createElement("div", {
+    className: "tw"
+  }, React.createElement("table", {
+    className: "tbl"
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Recording date"), React.createElement("th", null, "Project"), React.createElement("th", null, "Chip"), React.createElement("th", {
+    className: "n"
+  }, "Kilosort kept"), React.createElement("th", {
+    className: "n"
+  }, "Lupin kept"), React.createElement("th", null, "State"), React.createElement("th", null))), React.createElement("tbody", null, d.dates.map(x => {
+    const st = state(x),
+      [say, k] = st === "dispatched" ? ["Waiting", "wait"] : axonSay(st),
+      o = !!open[x.folder];
+    const first = x.wells.find(w => sortedBy(w, "kilosort") || sortedBy(w, "lupin"));
+    const left = runs(x).filter(([, r]) => ["failed", "held", "interrupted"].includes(r.status)).map(([j]) => j);
+    const why = runs(x).filter(([, r]) => r.status === "failed" && r.detail);
+    return React.createElement(React.Fragment, {
+      key: x.folder
+    }, React.createElement("tr", null, React.createElement("td", null, React.createElement("button", {
+      className: "axopen",
+      "aria-expanded": o,
+      "aria-label": `Wells of ${label(x)}`,
+      disabled: !x.wells.length,
+      onClick: () => setOpen(y => ({
+        ...y,
+        [x.folder]: !o
+      }))
+    }, React.createElement(Chev, {
+      s: 13
+    }), " ", date(x))), React.createElement("td", null, prettyProject(x.project)), React.createElement("td", null, [...new Set(x.wells.map(w => w.chip).filter(Boolean))].join(", ") || "–"), Object.keys(SORTER).map(s => React.createElement("td", {
+      className: "n",
+      key: s
+    }, !x.runs[s] ? React.createElement("span", {
+      className: "hint-s"
+    }, "not run") : React.createElement(React.Fragment, null, keptOf(sum(x.wells, s, "kept"), sum(x.wells, s, "found")), x.runs[s].status !== "done" && x.wells.length > 0 && React.createElement("div", {
+      className: "hint-s"
+    }, wellsDone(x, s), " of ", x.wells.length, " wells done")))), React.createElement("td", null, React.createElement("span", {
+      className: "stamp " + k
+    }, say)), React.createElement("td", {
+      className: "axacts"
+    }, first && React.createElement("button", {
+      className: "btn sm",
+      onClick: () => setSeen({
+        folder: x.folder,
+        unit: first.unit
+      })
+    }, x.runs.kilosort && x.runs.lupin ? "Compare" : "Results"), left.length > 0 && st !== "running" && React.createElement("button", {
+      className: "btn ghost sm",
+      disabled: !user || busy || off || !!bad,
+      onClick: () => again(x, left)
+    }, st === "failed" ? "Try again" : "Resume"), (k === "wait" || k === "bad") && React.createElement("button", {
+      className: "btn ghost sm",
+      disabled: !user || busy,
+      onClick: () => remove(x)
+    }, "Remove"))), why.map(([j, r]) => React.createElement("tr", {
+      className: "sub",
+      key: j
+    }, React.createElement("td", {
+      colSpan: "7",
+      className: "hint-s"
+    }, SORTER[j], ": ", r.detail))), o && x.wells.map(w => React.createElement("tr", {
+      className: "sub",
+      key: w.unit
+    }, React.createElement("td", {
+      colSpan: "3"
+    }, wellName(w, x.wells)), Object.keys(SORTER).map(s => {
+      const u = w.sorters[s],
+        r = u?.result;
+      return React.createElement("td", {
+        className: "n",
+        key: s
+      }, !u ? "–" : r?.skipped ? React.createElement("span", {
+        className: "hint-s"
+      }, "No neurons") : r ? keptOf(r.kept, r.found) : React.createElement("span", {
+        className: "hint-s"
+      }, u.status === "failed" ? "Failed" : u.status === "running" ? u.step || "Starting" : "Waiting"));
+    }), React.createElement("td", {
+      className: "hint-s"
+    }, Object.keys(SORTER).map(s => w.sorters[s]?.status === "failed" && w.sorters[s].error).filter(Boolean).join(" ")), React.createElement("td", {
+      className: "axacts"
+    }, (sortedBy(w, "kilosort") || sortedBy(w, "lupin")) && React.createElement("button", {
+      className: "btn ghost sm",
+      onClick: () => setSeen({
+        folder: x.folder,
+        unit: w.unit
+      })
+    }, "Open")))));
+  })))));
+}
+function SortedWell({
+  d,
+  unit,
+  pick,
+  onBack
+}) {
+  const [r, setR] = useState(null);
+  const base = [d.project, d.date, unit].map(encodeURIComponent).join("/");
+  const at = d.wells.find(x => x.unit === unit) || {
+    sorters: {}
+  };
+  const ready = Object.keys(SORTER).filter(s => at.sorters[s]?.result).join();
+  useEffect(() => {
+    let gone = false;
+    setR(null);
+    api("/api/sorting/results/" + base).then(x => {
+      if (!gone) setR(x);
+    }).catch(e => {
+      if (!gone) setR({
+        error: e.message
+      });
+    });
+    return () => {
+      gone = true;
+    };
+  }, [base, ready]);
+  const dt = prettyDate(d.date),
+    both = Object.keys(SORTER).filter(s => d.runs[s]);
+  const res = s => r?.sorters?.[s]?.result,
+    has = s => res(s) && !res(s).skipped;
+  const file = (s, rel) => `/api/sorting/file/${s}/${base}/${rel}`;
+  const val = (s, f) => {
+    const x = res(s);
+    return !x ? "Not ready" : x.skipped ? "–" : f(x);
+  };
+  const num = (v, k = 2, u = "") => v == null ? "–" : Number(v).toFixed(k) + u;
+  const ROWS = [["Neurons kept", x => React.createElement("b", {
+    className: "big"
+  }, count(x.kept))], ["Found before the quality check", x => count(x.found)], ["Firing rate, middle neuron", x => num(x.firing_rate_hz, 2, " per second")], ["Signal size, middle neuron", x => x.amplitude_uv == null ? "–" : num(Math.abs(x.amplitude_uv), 0, " µV")], ["Network bursts", x => x.bursts ? num(x.bursts.per_min, 1, " per minute") : "–"], ["Burst length, average", x => x.bursts ? num(x.bursts.duration_s, 2, " seconds") : "–"], ["Time to find the neurons", x => x.seconds == null ? "–" : dur(x.seconds)], ["Computer", x => x.computer || "–"], ["Version", x => x.version ? `${x.label} ${x.version}` + (x.dup_fix_ms ? ", spikes counted twice removed" : "") : "–"]];
+  const rules = [...new Set(both.flatMap(s => has(s) ? Object.keys(res(s).turned_away) : []))];
+  return React.createElement("div", {
+    className: "rise"
+  }, React.createElement("div", {
+    className: "slots"
+  }, React.createElement("button", {
+    className: "btn ghost sm",
+    onClick: onBack
+  }, "\u2039 All dates"), React.createElement("span", null, React.createElement("b", null, dt.big, " ", dt.year), " \xB7 ", prettyProject(d.project), at.chip ? ` · Chip ${at.chip}` : "")), React.createElement("div", {
+    className: "axwells",
+    role: "group",
+    "aria-label": "Wells",
+    style: {
+      marginBottom: 18
+    }
+  }, d.wells.map(w => React.createElement("button", {
+    key: w.unit,
+    className: "wellb" + (w.unit === unit ? " on" : ""),
+    "aria-pressed": w.unit === unit,
+    disabled: !both.some(s => w.sorters[s]?.result),
+    onClick: () => pick(w.unit)
+  }, wellName(w, d.wells), React.createElement("small", null, both.map(s => {
+    const x = w.sorters[s]?.result;
+    return !x ? "…" : x.skipped ? 0 : x.kept;
+  }).join(" | "), " kept")))), !r ? React.createElement("div", {
+    className: "skel",
+    style: {
+      height: 240
+    }
+  }) : r.error ? React.createElement(Callout, {
+    kind: "red",
+    icon: React.createElement(Alert, {
+      s: 17
+    })
+  }, r.error) : React.createElement(React.Fragment, null, both.filter(s => res(s)?.skipped).map(s => React.createElement("div", {
+    key: s,
+    style: {
+      marginBottom: 12
+    }
+  }, React.createElement(Callout, {
+    kind: "blue",
+    icon: React.createElement(Info, {
+      s: 17
+    })
+  }, res(s).skipped, "."))), r.same != null && React.createElement("div", {
+    className: "note"
+  }, React.createElement("b", null, count(r.same), " of the kept neurons ", r.same === 1 ? "is" : "are", " the same in both."), " The others were kept by one sorter only, or the two divided their spikes differently. A higher number is not always better: open the pictures and the signals to judge."), React.createElement("div", {
+    className: "tw",
+    style: {
+      marginBottom: 20
+    }
+  }, React.createElement("table", {
+    className: "tbl cmp"
+  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null), both.map(s => React.createElement("th", {
+    key: s
+  }, SORTER[s])))), React.createElement("tbody", null, ROWS.map(([l, f]) => React.createElement("tr", {
+    key: l
+  }, React.createElement("td", null, l), both.map(s => React.createElement("td", {
+    key: s
+  }, val(s, f))))), rules.length > 0 && React.createElement("tr", {
+    className: "cmp-h"
+  }, React.createElement("td", {
+    colSpan: both.length + 1
+  }, "Turned away by the quality check (one can fail more than one rule)")), rules.map(k => React.createElement("tr", {
+    key: k
+  }, React.createElement("td", null, TURNED[k] || k), both.map(s => React.createElement("td", {
+    key: s
+  }, val(s, x => count(x.turned_away[k] || 0))))))))), React.createElement("div", {
+    className: "cmpgrid"
+  }, both.map(s => has(s) && React.createElement("figure", {
+    className: "fig cmpfig",
+    key: s
+  }, React.createElement("figcaption", null, React.createElement("b", null, SORTER[s]), ": every kept neuron\u2019s spikes in the first minute, and the network bursts"), r.sorters[s].pictures.raster ? React.createElement("a", {
+    href: file(s, r.sorters[s].pictures.raster),
+    target: "_blank",
+    rel: "noopener"
+  }, React.createElement("img", {
+    src: file(s, r.sorters[s].pictures.raster),
+    alt: `Spikes and bursts found with ${SORTER[s]}`
+  })) : React.createElement("div", {
+    className: "hint"
+  }, "There is no picture for this well."), React.createElement("div", {
+    className: "cmpfiles"
+  }, [["waveforms_grid.pdf", "Signals of each neuron"], ["metrics_curated.xlsx", "Table of kept neurons"], ["rejection_log.xlsx", "Table of those turned away"]].filter(([n]) => r.sorters[s].files.includes(n)).map(([n, l]) => React.createElement("a", {
+    key: n,
+    className: "btn sm",
+    href: file(s, n),
+    target: "_blank",
+    rel: "noopener"
+  }, l))), React.createElement("div", {
+    className: "hint-s mono",
+    style: {
+      marginTop: 10,
+      overflowWrap: "anywhere"
+    }
+  }, r.sorters[s].folder))))));
+}
 function SignalArt({
   sorted
 }) {
@@ -5543,7 +6006,9 @@ function Dashboard({
     className: "hint-s"
   }, "\xB7 Nextflow \xB7 ", act.nextflow || 0, " of 1 date"), cfg.axon_enabled && React.createElement("span", {
     className: "hint-s"
-  }, "\xB7 Axonal tracking \xB7 ", act.axon || 0, " of 1 date")), React.createElement("div", {
+  }, "\xB7 Axonal tracking \xB7 ", act.axon || 0, " of 1 date"), cfg.sorting_enabled && React.createElement("span", {
+    className: "hint-s"
+  }, "\xB7 Kilosort \xB7 ", act.kilosort || 0, " of 1 date \xB7 Lupin \xB7 ", act.lupin || 0, " of 1 date")), React.createElement("div", {
     className: "sec"
   }, React.createElement("div", {
     className: "sec-h"
@@ -6018,6 +6483,10 @@ function RunDetail({
     className: "kv"
   }, React.createElement("dt", null, "Pipeline"), React.createElement("dd", null, "Axonal tracking"), React.createElement("dt", null, "Spike sorting"), React.createElement("dd", null, "KiloSort 4"), React.createElement("dt", null, "Results"), React.createElement("dd", {
     className: "mono"
+  }, d.output_dir || "See the log")) : isSorter(d.job) ? React.createElement("dl", {
+    className: "kv"
+  }, React.createElement("dt", null, "Pipeline"), React.createElement("dd", null, "MEA Orchestration, with a chosen sorter"), React.createElement("dt", null, "Spike sorting"), React.createElement("dd", null, SORTER[d.job], d.job === "kilosort" && Number(st.kilosort_dup_fix_ms) > 0 ? " · spikes counted twice are removed" : ""), React.createElement("dt", null, "Results"), React.createElement("dd", {
+    className: "mono"
   }, d.output_dir || "See the log")) : Object.keys(st).length === 0 ? React.createElement("div", {
     className: "hint"
   }, "Not recorded for this run (it happened before history was kept).") : React.createElement("dl", {
@@ -6044,7 +6513,7 @@ function App({
   const [cfg, setCfg] = useState(null);
   const [status, setStatus] = useState(null);
   const [fatal, setFatal] = useState("");
-  const VIEWS = ["dashboard", "progress", "add", "pipelines", "reports", "old", "axons", "settings"];
+  const VIEWS = ["dashboard", "progress", "add", "pipelines", "reports", "old", "sorting", "axons", "settings"];
   const [tab, setTab] = useState(() => {
     const h = location.hash.slice(1);
     if (VIEWS.includes(h)) return h;
@@ -6285,7 +6754,7 @@ function App({
     }
   }));
   const runs = status?.runs || [];
-  const active = (status?.active_jobs?.network || 0) + (status?.active_jobs?.activity || 0) + (status?.active_jobs?.nextflow || 0) + (status?.active_jobs?.custom || 0) + (status?.active_jobs?.axon || 0);
+  const active = (status?.active_jobs?.network || 0) + (status?.active_jobs?.activity || 0) + (status?.active_jobs?.nextflow || 0) + (status?.active_jobs?.custom || 0) + (status?.active_jobs?.axon || 0) + (status?.active_jobs?.kilosort || 0) + (status?.active_jobs?.lupin || 0);
   const watching = !!status?.running;
   const projects = status?.projects || cfg.watch_dirs || [];
   const watchingN = projects.filter(p => !p.paused).length;
@@ -6350,6 +6819,11 @@ function App({
     ...("axon_enabled" in cfg ? {
       axon_enabled: !!cfg.axon_enabled,
       axon_output_dir: cfg.axon_output_dir || ""
+    } : {}),
+    ...("sorting_enabled" in cfg ? {
+      sorting_enabled: !!cfg.sorting_enabled,
+      sorting_output_dir: cfg.sorting_output_dir || "",
+      kilosort_dup_fix_ms: Number(cfg.kilosort_dup_fix_ms) || 0
     } : {})
   });
   const run_ = async (fn, ok, m) => {
@@ -6488,8 +6962,8 @@ function App({
     const settled = folderState(f.jobs) === "done" && wells[f.folder] && !wells[f.folder].error;
     if (o && !settled) fetchWells(f.folder, f.jobs.find(j => j.job === "network")?.log);
   };
-  const onLog = f => {
-    const j = f.jobs.find(x => x.job === "network" && x.log) || f.jobs.find(x => x.log);
+  const onLog = (f, own) => {
+    const j = own?.log && own || f.jobs.find(x => x.job === "network" && x.log) || f.jobs.find(x => x.log);
     if (!j) return;
     const dt = prettyDate(f.date);
     const l = {
@@ -6562,7 +7036,7 @@ function App({
       lane
     }, "", "#" + k);
   };
-  const TABS = [["dashboard", "Dashboard"], ["progress", "Progress", folders.length], ["add", "Add recordings"], ...(cfg.custom_enabled ? [["pipelines", "Pipelines"]] : []), ["reports", "Reports", Object.keys(reports).length], ["old", "Master Sheet"], ...(cfg.axon_enabled ? [["axons", "Axonal tracking"]] : []), ["settings", "Settings"]];
+  const TABS = [["dashboard", "Dashboard"], ["progress", "Progress", folders.length], ["add", "Add recordings"], ...(cfg.custom_enabled ? [["pipelines", "Pipelines"]] : []), ["reports", "Reports", Object.keys(reports).length], ["old", "Master Sheet"], ...(cfg.sorting_enabled ? [["sorting", "Spike sorting"]] : []), ...(cfg.axon_enabled ? [["axons", "Axonal tracking"]] : []), ["settings", "Settings"]];
   return React.createElement(FirstLookCtx.Provider, {
     value: firstLook
   }, React.createElement("div", {
@@ -6721,6 +7195,13 @@ function App({
     goSettings: () => setTab("settings"),
     reports: reports,
     host: status?.host
+  }), !runId && tab === "sorting" && React.createElement(Sorting, {
+    user: user,
+    cfg: cfg,
+    toast: toast,
+    ask: ask,
+    goAdd: () => pickTab("add", "sorters"),
+    goProgress: () => pickTab("progress")
   }), !runId && tab === "axons" && React.createElement(Axons, {
     user: user,
     cfg: cfg,

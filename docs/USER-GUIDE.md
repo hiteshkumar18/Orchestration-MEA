@@ -299,6 +299,12 @@ Start on the **Dashboard** and choose a pipeline.
   signals travel along it. It needs AxonTracking recordings; allow up to an
   hour per well. You’ll see this choice when the Pipeline Maintaining Person
   has enabled it. It only runs on dates you pick.
+- **Spike sorting** is a choice inside MEA Orchestration, on the **Add
+  recordings** page: **Kilosort** (the lab's usual sorter), **Lupin**, or
+  **Both, to compare**. It sorts the Network recordings of the dates you pick
+  into neurons; the Activity scan is not run. You’ll see this choice when the
+  Pipeline Maintaining Person has enabled it. The first option leaves
+  everything as the lab set it in Settings.
 - **Use both pipelines** saves two sets of results. A recording with only
   an Activity scan can only use MEA Orchestration.
 
@@ -357,6 +363,12 @@ Axonal tracking has its own tab, **Axonal tracking**: every date it was run on,
 each well's progress, and **Results** with the picture of all axons and
 the table of neurons. Lengths are minimums, and “No axon seen” does not mean
 the neuron has none.
+
+Dates sorted with a sorter you chose have their own tab, **Spike sorting**: how
+many neurons each sorter found and how many passed the quality check, well by
+well. **Compare** shows one well with both sorters side by side, with the reasons
+neurons were turned away and pictures of the spikes. If a page says a well has
+**No neurons**, the sorter found nothing in it; that is a result, not a failure.
 
 The four numbers at the top count recording dates: **Waiting**, **Analysing**,
 **Done**, **Need attention**. Below them, in this order:

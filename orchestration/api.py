@@ -67,7 +67,7 @@ from mea_repo import (  # noqa: E402
 import native_picker  # noqa: E402
 from watcher import (  # noqa: E402
     JobConfig, Watcher, DEFAULT_WORK_DIR, JOB_AXON, JOB_CUSTOM, JOB_LABELS, JOB_NEXTFLOW, LANES,
-    WELL_JOBS,
+    SORTERS, WELL_JOBS,
     check_watch_folder, find_recordings, has_finished_marker, list_h5, ListingTimeout,
     path_is_within, same_path, true_case,
 )
@@ -76,6 +76,7 @@ import backfill  # noqa: E402
 import recipes  # noqa: E402
 import first_look  # noqa: E402
 import axon_lane  # noqa: E402
+import sorter_lane  # noqa: E402
 import lifecycle  # noqa: E402
 from accounts import Accounts  # noqa: E402
 
@@ -343,6 +344,10 @@ class ConfigPayload(BaseModel):
     # Axonal tracking for dates picked by hand. None keeps what is set.
     axon_enabled: Optional[bool] = None
     axon_output_dir: Optional[str] = None
+    # Spike sorting with a chosen sorter for dates picked by hand. None keeps what is set.
+    sorting_enabled: Optional[bool] = None
+    sorting_output_dir: Optional[str] = None
+    kilosort_dup_fix_ms: Optional[float] = None
 
 
 CLUSTER_FIELDS = ("executor", "slurm_nodes", "slurm_nas_here", "slurm_cpus", "slurm_mem_gb",
@@ -350,7 +355,8 @@ CLUSTER_FIELDS = ("executor", "slurm_nodes", "slurm_nas_here", "slurm_cpus", "sl
 BACKFILL_FIELDS = ("backfill_enabled", "backfill_sheet", "backfill_min_free_gb",
                    "backfill_first", "backfill_skip")
 NEXTFLOW_FIELDS = ("nextflow_enabled", "nextflow_output_dir", "nextflow_max_jobs",
-                   "custom_enabled", "custom_output_dir", "axon_enabled", "axon_output_dir")
+                   "custom_enabled", "custom_output_dir", "axon_enabled", "axon_output_dir",
+                   "sorting_enabled", "sorting_output_dir", "kilosort_dup_fix_ms")
 
 
 class BrowsePayload(BaseModel):
@@ -393,7 +399,9 @@ class QueuePayload(BaseModel):
     priority: bool = False     # ahead of every regular date still waiting
     redo: bool = False         # every well from the beginning, not only unfinished ones
     auto_handoff: Optional[bool] = None   # None = use the saved setting
-    lane: str = "standard"     # "standard", "nextflow" (Varda's pipeline), "both", "custom" or "axon"
+    # "standard", "nextflow" (Varda's pipeline), "both", "custom", "axon", or
+    # spike sorting with "kilosort", "lupin" or both of them ("sorters").
+    lane: str = "standard"
     recipe_id: Optional[str] = None   # the saved custom pipeline, for lane "custom"
     # Resume or finish a custom pipeline's date with the recipe it was added
     # with (kept with the run), even if the saved one has changed since.
@@ -479,6 +487,7 @@ def api_get_config():
         "nextflow_problems": cfg.nextflow_problems() if cfg.nextflow_enabled else [],
         "custom_problems": cfg.custom_problems() if cfg.custom_enabled else [],
         "axon_problems": cfg.axon_problems() if cfg.axon_enabled else [],
+        "sorting_problems": cfg.sorting_problems() if cfg.sorting_enabled else [],
         "nextflow_import_ready": cfg.nextflow_import_ready,
         "slurm_client": cfg.slurm_client,
         "cluster_ready": os.access(cfg.slurm_client, os.X_OK),
@@ -1825,10 +1834,10 @@ def _resume_pending_reports() -> None:
 
 def _batch_handoff(batch: dict) -> None:
     """Report a finished batch. Runs on its own thread. The standard report
-    reads the Bench's own results, so Nextflow and axonal tracking runs are
-    not part of it."""
+    reads the Bench's own results, so Nextflow, axonal tracking and chosen
+    sorter runs are not part of it."""
     folders = sorted({k.split("::")[0] for k in batch.get("keys", [])
-                      if not k.endswith((f"::{JOB_NEXTFLOW}", f"::{JOB_AXON}"))})
+                      if not k.endswith(tuple(f"::{j}" for j in (JOB_NEXTFLOW, JOB_AXON, *SORTERS)))})
     if folders:
         _report_folders(folders, f"Batch {batch['id']}")
 
@@ -1843,8 +1852,8 @@ def _date_handoff(folder: str) -> None:
 def _recipe_for(payload: QueuePayload) -> Optional[dict]:
     """The saved recipe a custom-pipeline request names; None for the other lanes."""
     if payload.lane not in LANES:
-        raise HTTPException(400, "Choose MEA Orchestration, Nextflow, both pipelines, a custom pipeline or "
-                                 "axonal tracking.")
+        raise HTTPException(400, "Choose MEA Orchestration, Nextflow, both pipelines, a custom pipeline, "
+                                 "axonal tracking or a spike sorter.")
     if payload.lane != "custom":
         return None
     if payload.keep_recipe and len(payload.folders) == 1:
@@ -1883,6 +1892,11 @@ def api_queue(payload: QueuePayload, request: Request):
         problems = watcher.cfg.axon_problems()
         if problems:
             raise HTTPException(400, {"errors": problems})
+    sorters = tuple(j for j in LANES[payload.lane] if j in SORTERS)
+    if sorters:
+        problems = watcher.cfg.sorting_problems(sorters)
+        if problems:
+            raise HTTPException(400, {"errors": problems})
     if recipe is not None:
         problems = watcher.cfg.custom_problems(recipe)
         if problems:
@@ -1896,7 +1910,9 @@ def api_queue(payload: QueuePayload, request: Request):
     if res["queued"]:
         _audit(request, "queued for analysis" + (" again" if payload.rerun else "")
                + {"standard": "", "nextflow": " with Nextflow", "both": " and with Nextflow",
-                  "axon": " for axonal tracking",
+                  "axon": " for axonal tracking", "kilosort": " for spike sorting with Kilosort",
+                  "lupin": " for spike sorting with Lupin",
+                  "sorters": " for spike sorting with Kilosort and Lupin",
                   "custom": f" with the custom pipeline “{(recipe or {}).get('name')}”"}[payload.lane]
                + (", every well from the beginning" if payload.redo else "")
                + (" as priority" if payload.priority else ""),
@@ -1913,18 +1929,32 @@ def api_queue(payload: QueuePayload, request: Request):
 # --------------------------------------------------------------------------- #
 # Routes — axonal tracking (axon_lane.py)
 # --------------------------------------------------------------------------- #
-_axon_results: dict[str, tuple[int, Optional[dict]]] = {}     # well folder -> (done.json's mtime, its numbers)
+_well_results: dict[str, tuple[tuple, dict]] = {}     # well folder -> (when its files were written, its numbers)
 
 
-def _axon_result(folder: Path) -> Optional[dict]:
-    """axon_lane.well_result, read again only when the well was analysed again."""
-    try:
-        when = (folder / "done.json").stat().st_mtime_ns
-    except OSError:
+def _written(folder: Path, *names: str) -> tuple:
+    """When each file was written, 0 for one that is not there (yet)."""
+    def at(f: Path) -> int:
+        try:
+            return f.stat().st_mtime_ns
+        except OSError:
+            return 0
+    return tuple(at(folder / n) for n in names)
+
+
+def _well_result(lane, folder: Path) -> Optional[dict]:
+    """The lane's well_result, read again only when the well was analysed again.
+    A well's files arrive one by one: what is not there yet is looked for again
+    the next time."""
+    when = _written(folder, "done.json", "summary.json", "skipped.json")
+    if not when[0]:
         return None
-    hit = _axon_results.get(str(folder))
+    hit = _well_results.get(str(folder))
     if hit is None or hit[0] != when:
-        hit = _axon_results[str(folder)] = (when, axon_lane.well_result(folder))
+        result = lane.well_result(folder)
+        if result is None:
+            return None
+        hit = _well_results[str(folder)] = (when, result)
     return hit[1]
 
 
@@ -1948,7 +1978,7 @@ def api_axons():
             wells.append({"unit": unit, "chip": rel.parts[0] if len(rel.parts) > 1 else "",
                           "run": rel.parent.name, "well": u.get("well"), "status": u.get("status"),
                           "step": u.get("step"), "node": u.get("node"), "error": u.get("error"),
-                          "result": _axon_result(out / unit)})
+                          "result": _well_result(axon_lane, out / unit)})
         dates.append({"path": key, "folder": str(folder), "date": folder.name, "project": cfg.project_of(folder),
                       "status": e.get("status"), "detail": e.get("error") or e.get("detail"),
                       "started_by": e.get("started_by"),
@@ -1958,27 +1988,33 @@ def api_axons():
             "problems": cfg.axon_problems() if cfg.axon_enabled else []}
 
 
-@app.post("/api/axons/remove")
-def api_axons_remove(payload: RunKeyPayload, request: Request):
-    """Take a date off the axonal tracking list. A waiting one leaves the line
-    first; a running one must be put on hold. Results are not touched."""
+def _take_off_list(key: str, name: str, request: Request) -> None:
+    """Take a date off a lane's list ("the <name> list"). A waiting one leaves
+    the line first; a running one must be put on hold. Results are not touched."""
     w = get_watcher()
-    status = w.state.get(payload.path).get("status")
-    if not payload.path.endswith(f"::{JOB_AXON}") or status is None:
-        raise HTTPException(404, "This date is not on the axonal tracking list.")
+    status = w.state.get(key).get("status")
+    if status is None:
+        raise HTTPException(404, f"This date is not on the {name} list.")
     if status == "running":
         raise HTTPException(409, "This date is being analysed. Put it on hold on the Progress page first.")
     if status in w.IN_FLIGHT:
-        w.hold([payload.path])
+        w.hold([key])
         until = time.time() + 15
-        while w.state.get(payload.path).get("status") in w.IN_FLIGHT:
+        while w.state.get(key).get("status") in w.IN_FLIGHT:
             if time.time() > until:
                 raise HTTPException(409, "It is leaving the line. Try again in a minute.")
             time.sleep(0.2)
-    w.state.reset(payload.path)
+    w.state.reset(key)
     if w.history is not None:
-        w.history.close_open(payload.path, "removed from the axonal tracking list")
-    _audit(request, "removed from the axonal tracking list", _dates([payload.path]))
+        w.history.close_open(key, f"removed from the {name} list")
+    _audit(request, f"removed from the {name} list", _dates([key]))
+
+
+@app.post("/api/axons/remove")
+def api_axons_remove(payload: RunKeyPayload, request: Request):
+    if not payload.path.endswith(f"::{JOB_AXON}"):
+        raise HTTPException(404, "This date is not on the axonal tracking list.")
+    _take_off_list(payload.path, "axonal tracking", request)
     return {"ok": True}
 
 
@@ -2019,6 +2055,116 @@ def api_axons_file(project: str, date: str, unit: str, rel: str):
     if not p.is_relative_to(base) or not p.is_file():
         raise HTTPException(403, "Not a file of this well's results")
     return FileResponse(p, filename=f"{unit}-{p.name}" if p.suffix == ".csv" else None)
+
+
+# --------------------------------------------------------------------------- #
+# Routes — spike sorting with a chosen sorter (sorter_lane.py)
+# --------------------------------------------------------------------------- #
+_same_neurons: dict[tuple, Optional[int]] = {}      # both wells' folders and file times -> neurons in common
+
+
+@app.get("/api/sorting")
+def api_sorting():
+    """Every date sorted with a chosen sorter, newest recording first: its
+    wells, each with what every sorter it was given to made of it.
+
+    From the state file and the wells' small result files: the recordings are
+    not read."""
+    w = get_watcher()
+    cfg = w.cfg
+    dates: dict[str, dict] = {}
+    for key, e in w.state.all().items():
+        name, _, job = key.rpartition("::")
+        if job not in SORTERS:
+            continue
+        folder = Path(name)
+        d = dates.setdefault(name, {"folder": name, "date": folder.name, "project": cfg.project_of(folder),
+                                    "runs": {}, "wells": {}})
+        d["runs"][job] = {"path": key, "status": e.get("status"), "detail": e.get("error") or e.get("detail"),
+                          "started_by": e.get("started_by")}
+        out = Path(e.get("output_dir") or cfg.result_dir_for(folder, job))
+        for unit, u in (e.get("nf_units") or {}).items():
+            rel = Path(u.get("rel") or "")
+            well = d["wells"].setdefault(unit, {
+                "unit": unit, "chip": rel.parts[0] if len(rel.parts) > 1 else "", "run": rel.parent.name,
+                "well": u.get("well"), "sorters": {}})
+            well["sorters"][job] = {
+                "status": u.get("status"), "step": u.get("step"), "node": u.get("node"), "error": u.get("error"),
+                "result": _well_result(sorter_lane, out / sorter_lane.well_folder(str(rel), u.get("well")))}
+    listed = [{**d, "wells": sorted(d["wells"].values(), key=lambda x: (x["chip"], x["run"], x["well"] or ""))}
+              for d in dates.values()]
+    listed.sort(key=lambda d: (d["date"], d["project"]), reverse=True)
+    return {"enabled": cfg.sorting_enabled, "output_dir": cfg.sorting_output_dir, "dates": listed,
+            "problems": cfg.sorting_problems() if cfg.sorting_enabled else []}
+
+
+@app.post("/api/sorting/remove")
+def api_sorting_remove(payload: RunKeyPayload, request: Request):
+    if not payload.path.endswith(tuple(f"::{j}" for j in SORTERS)):
+        raise HTTPException(404, "This date is not on the spike sorting list.")
+    _take_off_list(payload.path, "spike sorting", request)
+    return {"ok": True}
+
+
+def _sorted_well(sorter: str, project: str, date: str, unit: str) -> Path:
+    """One well's results folder from one sorter; 404 when there is none."""
+    w = get_watcher()
+    if sorter in SORTERS:
+        for key, e in w.state.all().items():
+            u = (e.get("nf_units") or {}).get(unit)
+            if not u or not key.endswith(f"::{sorter}"):
+                continue
+            run_dir = Path(key.rpartition("::")[0])
+            if (w.cfg.project_of(run_dir), run_dir.name) != (project, date):
+                continue
+            out = Path(e.get("output_dir") or w.cfg.result_dir_for(run_dir, sorter)).resolve()
+            folder = (out / sorter_lane.well_folder(u.get("rel") or "", u.get("well"))).resolve()
+            if folder.is_relative_to(out) and (folder / "done.json").is_file():
+                return folder
+    raise HTTPException(404, "Results not found")
+
+
+SORTED_PICTURES = {"raster": "raster_burst_plot_60s.png"}
+
+
+@app.get("/api/sorting/results/{project}/{date}/{unit}")
+def api_sorting_results(project: str, date: str, unit: str):
+    """One well as each sorter saw it, and how many neurons the two agree on."""
+    found: dict[str, Path] = {}
+    for sorter in SORTERS:
+        try:
+            found[sorter] = _sorted_well(sorter, project, date, unit)
+        except HTTPException:
+            continue
+    if not found:
+        raise HTTPException(404, "Results not found")
+    same = None
+    if len(found) == len(SORTERS):
+        a, b = (found[s] for s in SORTERS)
+        key = tuple((str(f), *_written(f, "done.json", "spikes.npz")) for f in (a, b))
+        same = _same_neurons.get(key)
+        if same is None:
+            same = sorter_lane.same_neurons(a, b)
+            if same is not None:
+                _same_neurons[key] = same
+    return {"same": same, "sorters": {s: {
+        "result": _well_result(sorter_lane, f), "folder": str(f),
+        "pictures": {k: name for k, name in SORTED_PICTURES.items() if (f / name).is_file()},
+        "files": [n for n in ("metrics_curated.xlsx", "rejection_log.xlsx", "waveforms_grid.pdf")
+                  if (f / n).is_file()]} for s, f in found.items()}}
+
+
+@app.get("/api/sorting/file/{sorter}/{project}/{date}/{unit}/{rel:path}")
+def api_sorting_file(sorter: str, project: str, date: str, unit: str, rel: str):
+    """A picture or a table of one sorted well, only from under its results folder."""
+    base = _sorted_well(sorter, project, date, unit)
+    try:
+        p = (base / rel).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(404, "File not found")
+    if not p.is_relative_to(base) or not p.is_file():
+        raise HTTPException(403, "Not a file of this well's results")
+    return FileResponse(p, filename=f"{unit}-{sorter_lane.LABEL[sorter]}-{p.name}" if p.suffix == ".xlsx" else None)
 
 
 # --------------------------------------------------------------------------- #
